@@ -1,0 +1,6 @@
+{
+  "name": "SPLENDID AI",
+  "description": "Sleek dark-mode personal AI workspace with multi-model routing, council synthesis, side-by-side comparison, live web search, long-term memory, voice input, and image generation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

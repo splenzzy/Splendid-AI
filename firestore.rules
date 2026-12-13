@@ -1,0 +1,189 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: deny everything by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isSignedIn()
+        && request.auth.uid == userId
+        && request.auth.token.email_verified == true;
+    }
+
+    function isValidChat(data) {
+      return data.keys().hasAll(['id', 'userId', 'title', 'messages', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'userId', 'title', 'messages', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.userId)
+        && data.userId == request.auth.uid
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && data.messages is list && data.messages.size() <= 150
+        && (data.messages.size() == 0 || data.messages[0] is map)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMemory(data) {
+      return data.keys().hasAll(['id', 'userId', 'content', 'category', 'source', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'userId', 'content', 'category', 'source', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.userId)
+        && data.userId == request.auth.uid
+        && data.content is string && data.content.size() >= 1 && data.content.size() <= 500
+        && data.category is string && data.category.size() <= 32
+        && data.category in ['preference', 'project', 'fact', 'instruction']
+        && data.source is string && data.source.size() <= 16
+        && data.source in ['auto', 'manual']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTemplate(data) {
+      return data.keys().hasAll(['id', 'userId', 'title', 'content', 'category', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'userId', 'title', 'content', 'category', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.userId)
+        && data.userId == request.auth.uid
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+        && data.content is string && data.content.size() >= 1 && data.content.size() <= 4000
+        && data.category is string && data.category.size() <= 32
+        && data.category in ['general', 'coding', 'research', 'writing']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserSetting(data) {
+      return data.keys().hasAll(['id', 'userId', 'content', 'enabled', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'userId', 'content', 'enabled', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.userId)
+        && data.userId == request.auth.uid
+        && data.content is string && data.content.size() <= 4000
+        && data.enabled is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /users/{userId}/chats/{chatId} {
+      allow get: if isValidId(userId) && isValidId(chatId) && isVerifiedOwner(userId) && existing().userId == request.auth.uid;
+      allow list: if isValidId(userId) && isVerifiedOwner(userId) && existing().userId == request.auth.uid;
+      allow create: if isValidId(userId)
+        && isValidId(chatId)
+        && isVerifiedOwner(userId)
+        && isValidChat(incoming())
+        && incoming().id == chatId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isValidId(chatId)
+        && isVerifiedOwner(userId)
+        && isValidChat(incoming())
+        && incoming().id == existing().id
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['messages', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'messages', 'updatedAt'])
+        );
+      allow delete: if isValidId(userId) && isValidId(chatId) && isVerifiedOwner(userId) && existing().userId == request.auth.uid;
+    }
+
+    match /users/{userId}/memories/{memoryId} {
+      allow get: if isValidId(userId) && isValidId(memoryId) && isVerifiedOwner(userId) && existing().userId == request.auth.uid;
+      allow list: if isValidId(userId) && isVerifiedOwner(userId) && existing().userId == request.auth.uid;
+      allow create: if isValidId(userId)
+        && isValidId(memoryId)
+        && isVerifiedOwner(userId)
+        && isValidMemory(incoming())
+        && incoming().id == memoryId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isValidId(memoryId)
+        && isVerifiedOwner(userId)
+        && isValidMemory(incoming())
+        && incoming().id == existing().id
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['content', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['content', 'category', 'updatedAt'])
+        );
+      allow delete: if isValidId(userId) && isValidId(memoryId) && isVerifiedOwner(userId) && existing().userId == request.auth.uid;
+    }
+
+    match /users/{userId}/templates/{templateId} {
+      allow get: if isValidId(userId) && isValidId(templateId) && isVerifiedOwner(userId) && existing().userId == request.auth.uid;
+      allow list: if isValidId(userId) && isVerifiedOwner(userId) && existing().userId == request.auth.uid;
+      allow create: if isValidId(userId)
+        && isValidId(templateId)
+        && isVerifiedOwner(userId)
+        && isValidTemplate(incoming())
+        && incoming().id == templateId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isValidId(templateId)
+        && isVerifiedOwner(userId)
+        && isValidTemplate(incoming())
+        && incoming().id == existing().id
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'content', 'category', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['content', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['category', 'updatedAt'])
+        );
+      allow delete: if isValidId(userId) && isValidId(templateId) && isVerifiedOwner(userId) && existing().userId == request.auth.uid;
+    }
+
+    match /users/{userId}/settings/{settingId} {
+      allow get: if isValidId(userId) && isValidId(settingId) && isVerifiedOwner(userId) && existing().userId == request.auth.uid;
+      allow list: if isValidId(userId) && isVerifiedOwner(userId) && existing().userId == request.auth.uid;
+      allow create: if isValidId(userId)
+        && isValidId(settingId)
+        && isVerifiedOwner(userId)
+        && isValidUserSetting(incoming())
+        && incoming().id == settingId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isValidId(settingId)
+        && isVerifiedOwner(userId)
+        && isValidUserSetting(incoming())
+        && incoming().id == existing().id
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['content', 'enabled', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['content', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['enabled', 'updatedAt'])
+        );
+      allow delete: if isValidId(userId) && isValidId(settingId) && isVerifiedOwner(userId) && existing().userId == request.auth.uid;
+    }
+  }
+}

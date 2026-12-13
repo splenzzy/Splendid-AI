@@ -1,0 +1,764 @@
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  serverTimestamp,
+  setDoc,
+  Timestamp,
+  updateDoc,
+} from 'firebase/firestore';
+import { db, handleFirestoreError, OperationType } from '../firebase.js';
+import type {
+  ChatMessage,
+  ChatThread,
+  CustomInstructionsSettings,
+  MemoryCategory,
+  MemoryItem,
+  PromptTemplate,
+  TemplateCategory,
+} from '../types';
+
+const LOCAL_CHATS_KEY = 'splendid_ai_chats_v1';
+const LOCAL_MEMORIES_KEY = 'splendid_ai_memories_v1';
+const LOCAL_TEMPLATES_KEY = 'splendid_ai_templates_v1';
+const LOCAL_TEMPLATES_SEEDED_KEY = 'splendid_ai_templates_seeded_v1';
+const LOCAL_CUSTOM_INSTRUCTIONS_KEY = 'splendid_ai_custom_instructions_v1';
+export const LOCAL_USER_ID = 'local-workspace';
+
+export function createId(prefix = 'id'): string {
+  const rand = Math.random().toString(36).slice(2, 10);
+  return `${prefix}_${Date.now()}_${rand}`.replace(/[^a-zA-Z0-9_-]/g, '');
+}
+
+function toMillis(val: unknown): number {
+  if (typeof val === 'number') return val;
+  if (val instanceof Timestamp) return val.toMillis();
+  if (val && typeof val === 'object' && 'toMillis' in val && typeof (val as { toMillis: () => number }).toMillis === 'function') {
+    return (val as { toMillis: () => number }).toMillis();
+  }
+  return Date.now();
+}
+
+/**
+ * Strips oversized inline base64 dataUrls before writing to Firestore to stay well within 1MB document limits.
+ */
+function sanitizeMessagesForFirestore(messages: ChatMessage[]): Record<string, unknown>[] {
+  return messages.slice(-150).map((msg) => {
+    const clean: Record<string, unknown> = {
+      id: msg.id,
+      role: msg.role,
+      content: (msg.content || '').slice(0, 60000),
+      createdAt: msg.createdAt || Date.now(),
+    };
+
+    if (msg.attachments?.length) {
+      clean.attachments = msg.attachments.map((att) => ({
+        id: att.id,
+        name: att.name,
+        mimeType: att.mimeType,
+        type: att.type,
+        size: att.size,
+      }));
+    }
+    if (msg.modelId) clean.modelId = msg.modelId;
+    if (msg.modelLabel) clean.modelLabel = msg.modelLabel;
+    if (msg.provider) clean.provider = msg.provider;
+    if (msg.routeReason) clean.routeReason = msg.routeReason;
+    if (typeof msg.fallbackUsed === 'boolean') clean.fallbackUsed = msg.fallbackUsed;
+    if (msg.citations?.length) clean.citations = msg.citations.slice(0, 10);
+    if (msg.searchProvider) clean.searchProvider = msg.searchProvider;
+    if (typeof msg.tavilyUsed === 'boolean') clean.tavilyUsed = msg.tavilyUsed;
+    if (typeof msg.latencyMs === 'number') clean.latencyMs = msg.latencyMs;
+    if (msg.councilDrafts?.length) {
+      clean.councilDrafts = msg.councilDrafts.map((d) => ({
+        modelId: d.modelId,
+        modelLabel: d.modelLabel,
+        provider: d.provider,
+        text: (d.text || '').slice(0, 20000),
+        latencyMs: d.latencyMs || 0,
+        status: d.status,
+        ...(d.error ? { error: d.error } : {}),
+      }));
+    }
+    if (msg.compareResults?.length) {
+      clean.compareResults = msg.compareResults.map((r) => ({
+        modelId: r.modelId,
+        modelLabel: r.modelLabel,
+        provider: r.provider,
+        text: (r.text || '').slice(0, 20000),
+        latencyMs: r.latencyMs || 0,
+        ...(r.error ? { error: r.error } : {}),
+      }));
+    }
+    if (msg.imageUrl) clean.imageUrl = msg.imageUrl;
+    if (msg.imagePrompt) clean.imagePrompt = msg.imagePrompt;
+    if (msg.followUps?.length) {
+      clean.followUps = msg.followUps
+        .filter((f) => typeof f === 'string' && f.trim().length > 0)
+        .slice(0, 3)
+        .map((f) => f.trim().slice(0, 140));
+    }
+    if (msg.error) clean.error = msg.error;
+    return clean;
+  });
+}
+
+// ---------- LocalStorage Helpers ----------
+export function loadLocalChats(): ChatThread[] {
+  try {
+    const raw = localStorage.getItem(LOCAL_CHATS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveLocalChats(chats: ChatThread[]): void {
+  try {
+    const trimmed = chats.slice(0, 50);
+    localStorage.setItem(LOCAL_CHATS_KEY, JSON.stringify(trimmed));
+  } catch {
+    // Ignore storage quota overflow
+  }
+}
+
+export function loadLocalMemories(): MemoryItem[] {
+  try {
+    const raw = localStorage.getItem(LOCAL_MEMORIES_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveLocalMemories(memories: MemoryItem[]): void {
+  try {
+    localStorage.setItem(LOCAL_MEMORIES_KEY, JSON.stringify(memories.slice(0, 100)));
+  } catch {
+    // Ignore storage quota overflow
+  }
+}
+
+// ---------- Firestore Subscriptions & CRUD ----------
+export function subscribeChats(
+  uid: string | null,
+  onData: (chats: ChatThread[]) => void
+): () => void {
+  if (!uid || !db) {
+    onData(loadLocalChats());
+    return () => {};
+  }
+
+  const path = `users/${uid}/chats`;
+  const q = query(collection(db, path), orderBy('updatedAt', 'desc'), limit(50));
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const chats: ChatThread[] = snapshot.docs.map((d) => {
+        const data = d.data();
+        return {
+          id: data.id || d.id,
+          userId: data.userId || uid,
+          title: data.title || 'Untitled Chat',
+          messages: Array.isArray(data.messages) ? data.messages : [],
+          createdAt: toMillis(data.createdAt),
+          updatedAt: toMillis(data.updatedAt),
+        };
+      });
+      onData(chats);
+    },
+    (err) => {
+      handleFirestoreError(err, OperationType.LIST, path);
+    }
+  );
+}
+
+export function subscribeMemories(
+  uid: string | null,
+  onData: (memories: MemoryItem[]) => void
+): () => void {
+  if (!uid || !db) {
+    onData(loadLocalMemories());
+    return () => {};
+  }
+
+  const path = `users/${uid}/memories`;
+  const q = query(collection(db, path), orderBy('updatedAt', 'desc'), limit(100));
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const items: MemoryItem[] = snapshot.docs.map((d) => {
+        const data = d.data();
+        return {
+          id: data.id || d.id,
+          userId: data.userId || uid,
+          content: data.content || '',
+          category: (data.category || 'fact') as MemoryCategory,
+          source: (data.source || 'auto') as 'auto' | 'manual',
+          createdAt: toMillis(data.createdAt),
+          updatedAt: toMillis(data.updatedAt),
+        };
+      });
+      onData(items);
+    },
+    (err) => {
+      handleFirestoreError(err, OperationType.LIST, path);
+    }
+  );
+}
+
+export async function createChatRecord(
+  uid: string | null,
+  chat: ChatThread
+): Promise<void> {
+  if (!uid || !db) {
+    const existing = loadLocalChats().filter((c) => c.id !== chat.id);
+    saveLocalChats([chat, ...existing]);
+    return;
+  }
+
+  const path = `users/${uid}/chats/${chat.id}`;
+  try {
+    await setDoc(doc(db, path), {
+      id: chat.id,
+      userId: uid,
+      title: (chat.title || 'New Chat').slice(0, 200),
+      messages: sanitizeMessagesForFirestore(chat.messages),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function updateChatRecord(
+  uid: string | null,
+  chatId: string,
+  updates: { title?: string; messages?: ChatMessage[] }
+): Promise<void> {
+  if (!uid || !db) {
+    const chats = loadLocalChats();
+    const updated = chats
+      .map((c) =>
+        c.id === chatId
+          ? {
+              ...c,
+              ...(updates.title !== undefined ? { title: updates.title.slice(0, 200) } : {}),
+              ...(updates.messages !== undefined ? { messages: updates.messages } : {}),
+              updatedAt: Date.now(),
+            }
+          : c
+      )
+      .sort((a, b) => b.updatedAt - a.updatedAt);
+    saveLocalChats(updated);
+    return;
+  }
+
+  const path = `users/${uid}/chats/${chatId}`;
+  const payload: Record<string, unknown> = {
+    updatedAt: serverTimestamp(),
+  };
+  if (updates.title !== undefined) {
+    payload.title = (updates.title.trim() || 'Untitled Chat').slice(0, 200);
+  }
+  if (updates.messages !== undefined) {
+    payload.messages = sanitizeMessagesForFirestore(updates.messages);
+  }
+
+  try {
+    await updateDoc(doc(db, path), payload);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteChatRecord(
+  uid: string | null,
+  chatId: string
+): Promise<void> {
+  if (!uid || !db) {
+    const remaining = loadLocalChats().filter((c) => c.id !== chatId);
+    saveLocalChats(remaining);
+    return;
+  }
+
+  const path = `users/${uid}/chats/${chatId}`;
+  try {
+    await deleteDoc(doc(db, path));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+export async function addMemoryRecord(
+  uid: string | null,
+  item: { content: string; category: MemoryCategory; source: 'auto' | 'manual' }
+): Promise<MemoryItem> {
+  const id = createId('mem');
+  const now = Date.now();
+  const cleanContent = item.content.trim().slice(0, 500);
+
+  const record: MemoryItem = {
+    id,
+    userId: uid || LOCAL_USER_ID,
+    content: cleanContent,
+    category: item.category,
+    source: item.source,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  if (!uid || !db) {
+    const existing = loadLocalMemories();
+    saveLocalMemories([record, ...existing]);
+    return record;
+  }
+
+  const path = `users/${uid}/memories/${id}`;
+  try {
+    await setDoc(doc(db, path), {
+      id,
+      userId: uid,
+      content: cleanContent,
+      category: item.category,
+      source: item.source,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return record;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function updateMemoryRecord(
+  uid: string | null,
+  memoryId: string,
+  updates: { content: string; category?: MemoryCategory }
+): Promise<void> {
+  const cleanContent = updates.content.trim().slice(0, 500);
+  if (!uid || !db) {
+    const updated = loadLocalMemories().map((m) =>
+      m.id === memoryId
+        ? {
+            ...m,
+            content: cleanContent,
+            ...(updates.category ? { category: updates.category } : {}),
+            updatedAt: Date.now(),
+          }
+        : m
+    );
+    saveLocalMemories(updated);
+    return;
+  }
+
+  const path = `users/${uid}/memories/${memoryId}`;
+  const payload: Record<string, unknown> = {
+    content: cleanContent,
+    updatedAt: serverTimestamp(),
+  };
+  if (updates.category) {
+    payload.category = updates.category;
+  }
+
+  try {
+    await updateDoc(doc(db, path), payload);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteMemoryRecord(
+  uid: string | null,
+  memoryId: string
+): Promise<void> {
+  if (!uid || !db) {
+    const remaining = loadLocalMemories().filter((m) => m.id !== memoryId);
+    saveLocalMemories(remaining);
+    return;
+  }
+
+  const path = `users/${uid}/memories/${memoryId}`;
+  try {
+    await deleteDoc(doc(db, path));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+// ---------- Prompt Templates Storage ----------
+const STARTER_TEMPLATES: Omit<PromptTemplate, 'createdAt' | 'updatedAt'>[] = [
+  {
+    id: 'tpl_code_review',
+    userId: LOCAL_USER_ID,
+    title: 'Senior Code Review',
+    category: 'coding',
+    content:
+      'Review the following code for correctness, edge cases, security vulnerabilities, and performance improvements. Provide concise fixes:',
+  },
+  {
+    id: 'tpl_deep_brief',
+    userId: LOCAL_USER_ID,
+    title: 'Research Briefing',
+    category: 'research',
+    content:
+      'Provide a structured executive briefing on this topic with key facts, trade-offs, and verified sources:',
+  },
+  {
+    id: 'tpl_concise_rewrite',
+    userId: LOCAL_USER_ID,
+    title: 'Tighten & Clarify',
+    category: 'writing',
+    content:
+      'Rewrite the following draft to be sharper, clearer, and more direct while preserving all technical details:',
+  },
+];
+
+export function loadLocalTemplates(): PromptTemplate[] {
+  try {
+    const raw = localStorage.getItem(LOCAL_TEMPLATES_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed)
+        ? parsed.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
+        : [];
+    }
+    const alreadySeeded = localStorage.getItem(LOCAL_TEMPLATES_SEEDED_KEY);
+    if (!alreadySeeded) {
+      const now = Date.now();
+      const seeded: PromptTemplate[] = STARTER_TEMPLATES.map((t, i) => ({
+        ...t,
+        createdAt: now - i * 1000,
+        updatedAt: now - i * 1000,
+      }));
+      localStorage.setItem(LOCAL_TEMPLATES_SEEDED_KEY, '1');
+      localStorage.setItem(LOCAL_TEMPLATES_KEY, JSON.stringify(seeded));
+      return seeded;
+    }
+    return [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveLocalTemplates(templates: PromptTemplate[]): void {
+  try {
+    localStorage.setItem(LOCAL_TEMPLATES_KEY, JSON.stringify(templates.slice(0, 100)));
+  } catch {
+    // Ignore quota errors
+  }
+}
+
+export function subscribeTemplates(
+  uid: string | null,
+  onData: (templates: PromptTemplate[]) => void
+): () => void {
+  if (!uid || !db) {
+    onData(loadLocalTemplates());
+    return () => {};
+  }
+
+  const path = `users/${uid}/templates`;
+  const q = query(collection(db, path), orderBy('updatedAt', 'desc'), limit(100));
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const items: PromptTemplate[] = snapshot.docs.map((d) => {
+        const data = d.data();
+        return {
+          id: data.id || d.id,
+          userId: data.userId || uid,
+          title: data.title || 'Untitled Template',
+          content: data.content || '',
+          category: (data.category || 'general') as TemplateCategory,
+          createdAt: toMillis(data.createdAt),
+          updatedAt: toMillis(data.updatedAt),
+        };
+      });
+      onData(items);
+    },
+    (err) => {
+      handleFirestoreError(err, OperationType.LIST, path);
+    }
+  );
+}
+
+export async function addTemplateRecord(
+  uid: string | null,
+  item: { title: string; content: string; category: TemplateCategory }
+): Promise<PromptTemplate> {
+  const id = createId('tpl');
+  const now = Date.now();
+  const cleanTitle = item.title.trim().slice(0, 120);
+  const cleanContent = item.content.trim().slice(0, 4000);
+
+  const record: PromptTemplate = {
+    id,
+    userId: uid || LOCAL_USER_ID,
+    title: cleanTitle,
+    content: cleanContent,
+    category: item.category,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  if (!uid || !db) {
+    const existing = loadLocalTemplates();
+    saveLocalTemplates([record, ...existing]);
+    return record;
+  }
+
+  const path = `users/${uid}/templates/${id}`;
+  try {
+    await setDoc(doc(db, path), {
+      id,
+      userId: uid,
+      title: cleanTitle,
+      content: cleanContent,
+      category: item.category,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return record;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function updateTemplateRecord(
+  uid: string | null,
+  templateId: string,
+  updates: { title: string; content: string; category: TemplateCategory }
+): Promise<void> {
+  const cleanTitle = updates.title.trim().slice(0, 120);
+  const cleanContent = updates.content.trim().slice(0, 4000);
+
+  if (!uid || !db) {
+    const updated = loadLocalTemplates().map((t) =>
+      t.id === templateId
+        ? {
+            ...t,
+            title: cleanTitle,
+            content: cleanContent,
+            category: updates.category,
+            updatedAt: Date.now(),
+          }
+        : t
+    );
+    saveLocalTemplates(updated);
+    return;
+  }
+
+  const path = `users/${uid}/templates/${templateId}`;
+  try {
+    await updateDoc(doc(db, path), {
+      title: cleanTitle,
+      content: cleanContent,
+      category: updates.category,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteTemplateRecord(
+  uid: string | null,
+  templateId: string
+): Promise<void> {
+  if (!uid || !db) {
+    const remaining = loadLocalTemplates().filter((t) => t.id !== templateId);
+    saveLocalTemplates(remaining);
+    return;
+  }
+
+  const path = `users/${uid}/templates/${templateId}`;
+  try {
+    await deleteDoc(doc(db, path));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+// ---------- Global Custom Instructions Storage ----------
+export function loadLocalCustomInstructions(): CustomInstructionsSettings {
+  try {
+    const raw = localStorage.getItem(LOCAL_CUSTOM_INSTRUCTIONS_KEY);
+    if (!raw) return { content: '', enabled: true, updatedAt: 0 };
+    const parsed = JSON.parse(raw);
+    return {
+      content: typeof parsed?.content === 'string' ? parsed.content.slice(0, 4000) : '',
+      enabled: typeof parsed?.enabled === 'boolean' ? parsed.enabled : true,
+      updatedAt: typeof parsed?.updatedAt === 'number' ? parsed.updatedAt : Date.now(),
+    };
+  } catch {
+    return { content: '', enabled: true, updatedAt: 0 };
+  }
+}
+
+export function saveLocalCustomInstructions(
+  settings: Pick<CustomInstructionsSettings, 'content' | 'enabled'>
+): CustomInstructionsSettings {
+  const clean: CustomInstructionsSettings = {
+    content: (settings.content || '').trim().slice(0, 4000),
+    enabled: Boolean(settings.enabled),
+    updatedAt: Date.now(),
+  };
+  try {
+    localStorage.setItem(LOCAL_CUSTOM_INSTRUCTIONS_KEY, JSON.stringify(clean));
+  } catch {
+    // Ignore quota errors
+  }
+  return clean;
+}
+
+export function subscribeCustomInstructions(
+  uid: string | null,
+  onData: (settings: CustomInstructionsSettings) => void
+): () => void {
+  if (!uid || !db) {
+    onData(loadLocalCustomInstructions());
+    return () => {};
+  }
+
+  const path = `users/${uid}/settings/custom_instructions`;
+  return onSnapshot(
+    doc(db, path),
+    (snap) => {
+      if (!snap.exists()) {
+        onData({ content: '', enabled: true, updatedAt: 0 });
+        return;
+      }
+      const data = snap.data();
+      onData({
+        content: typeof data?.content === 'string' ? data.content : '',
+        enabled: typeof data?.enabled === 'boolean' ? data.enabled : true,
+        updatedAt: toMillis(data?.updatedAt),
+      });
+    },
+    (err) => {
+      handleFirestoreError(err, OperationType.GET, path);
+    }
+  );
+}
+
+export async function saveCustomInstructionsRecord(
+  uid: string | null,
+  settings: { content: string; enabled: boolean }
+): Promise<CustomInstructionsSettings> {
+  const cleanContent = (settings.content || '').trim().slice(0, 4000);
+  const enabled = Boolean(settings.enabled);
+
+  if (!uid || !db) {
+    return saveLocalCustomInstructions({ content: cleanContent, enabled });
+  }
+
+  const path = `users/${uid}/settings/custom_instructions`;
+  const ref = doc(db, path);
+  try {
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      await setDoc(ref, {
+        id: 'custom_instructions',
+        userId: uid,
+        content: cleanContent,
+        enabled,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(ref, {
+        content: cleanContent,
+        enabled,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    return { content: cleanContent, enabled, updatedAt: Date.now() };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+// ---------- Batch Import Helpers ----------
+export async function importBackupData(
+  uid: string | null,
+  incoming: {
+    chats: ChatThread[];
+    memories: MemoryItem[];
+    templates: PromptTemplate[];
+    customInstructions?: { content: string; enabled: boolean };
+  },
+  existing: {
+    chats: ChatThread[];
+    memories: MemoryItem[];
+    templates: PromptTemplate[];
+  }
+): Promise<{ importedChats: number; importedMemories: number; importedTemplates: number }> {
+  const existingChatIds = new Set(existing.chats.map((c) => c.id));
+  const newChats = incoming.chats.filter((c) => !existingChatIds.has(c.id));
+
+  const seenMemContent = new Set(
+    existing.memories.map((m) => m.content.toLowerCase().replace(/\s+/g, ' ').trim())
+  );
+  const newMemories = incoming.memories.filter((m) => {
+    const key = m.content.toLowerCase().replace(/\s+/g, ' ').trim();
+    if (!key || seenMemContent.has(key)) return false;
+    seenMemContent.add(key);
+    return true;
+  });
+
+  const existingTplIds = new Set(existing.templates.map((t) => t.id));
+  const newTemplates = incoming.templates.filter((t) => !existingTplIds.has(t.id));
+
+  for (const chat of newChats) {
+    const cleanChat: ChatThread = {
+      ...chat,
+      id: createId('chat'),
+      userId: uid || LOCAL_USER_ID,
+    };
+    await createChatRecord(uid, cleanChat);
+  }
+
+  for (const mem of newMemories) {
+    await addMemoryRecord(uid, {
+      content: mem.content,
+      category: mem.category,
+      source: mem.source,
+    });
+  }
+
+  for (const tpl of newTemplates) {
+    await addTemplateRecord(uid, {
+      title: tpl.title,
+      content: tpl.content,
+      category: tpl.category,
+    });
+  }
+
+  if (incoming.customInstructions && incoming.customInstructions.content) {
+    await saveCustomInstructionsRecord(uid, incoming.customInstructions);
+  }
+
+  return {
+    importedChats: newChats.length,
+    importedMemories: newMemories.length,
+    importedTemplates: newTemplates.length,
+  };
+}

@@ -1,0 +1,1089 @@
+import { GoogleGenAI, Type } from '@google/genai';
+import {
+  buildFollowUpSuggestions,
+  classifyAutoRoute,
+  deduplicateMemories,
+  deriveChatTitle,
+  formatCustomInstructionsForPrompt,
+  formatMemoriesForPrompt,
+  formatPersonaForPrompt,
+  getModelMeta,
+  getPersonaPreset,
+  needsWebSearch,
+  shouldClassifyWebSearchWithAI,
+  withAbortTimeout,
+} from './_lib/routing.js';
+
+const COUNCIL_MODEL_TIMEOUT_MS = 6000;
+
+function getGeminiClient() {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') return null;
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+}
+
+function hasKey(name) {
+  const v = process.env[name]?.trim();
+  if (!v) return false;
+  if (name === 'GEMINI_API_KEY' && v === 'MY_GEMINI_API_KEY') return false;
+  return true;
+}
+
+class ProviderError extends Error {
+  constructor(message, status = 500, provider = 'unknown') {
+    super(message);
+    this.status = status;
+    this.provider = provider;
+  }
+}
+
+async function runTavilySearch(query) {
+  const apiKey = process.env.TAVILY_API_KEY?.trim();
+  if (!apiKey) return null;
+
+  try {
+    const resp = await fetch('https://api.tavily.com/search', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        api_key: apiKey,
+        query: query.slice(0, 400),
+        search_depth: 'basic',
+        include_answer: true,
+        max_results: 5,
+      }),
+    });
+    if (!resp.ok) return null;
+    const data = await resp.json();
+    const results = Array.isArray(data.results) ? data.results : [];
+    const citations = results
+      .filter((r) => r?.url)
+      .map((r) => ({
+        title: r.title || r.url,
+        url: r.url,
+        snippet: (r.content || '').slice(0, 350),
+      }));
+
+    return {
+      provider: 'tavily',
+      answer: data.answer || '',
+      citations,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function detectWebSearchIntentWithAI(lastUserMsg, messages = []) {
+  const fallbackNeeded = needsWebSearch(lastUserMsg, 'auto');
+  if (!shouldClassifyWebSearchWithAI(lastUserMsg)) {
+    return {
+      needsSearch: fallbackNeeded,
+      searchQuery: lastUserMsg,
+    };
+  }
+
+  const today = new Date().toISOString().split('T')[0];
+  const recentContext = (Array.isArray(messages) ? messages : [])
+    .slice(-4, -1)
+    .map((m) => `${m.role === 'assistant' ? 'Assistant' : 'User'}: ${String(m.content || '').slice(0, 220)}`)
+    .join('\n');
+
+  const classifierPrompt = [
+    `Today's date is ${today}.`,
+    'Decide whether the latest user prompt requires a live web search (e.g., current events, news, live prices/weather/scores, recent releases, post-cutoff facts, verifying current roles/versions/URLs, or explicit search requests).',
+    'Set needsSearch=false for timeless conceptual questions, creative writing, casual conversation, pure code/math/debugging, or summarizing user-provided text.',
+    'If needsSearch=true, write a concise, standalone web searchQuery resolving any pronouns from recent context.',
+    recentContext ? `\nRecent Context:\n${recentContext}` : '',
+    `\nLatest User Prompt:\n${lastUserMsg.slice(0, 800)}`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const timeoutPromise = new Promise((resolve) => {
+    setTimeout(() => resolve(null), 2200);
+  });
+
+  const classifyWithGemini = async () => {
+    const ai = getGeminiClient();
+    if (!ai) return null;
+    try {
+      const { response } = await generateWithGeminiFallback(ai, {
+        contents: classifierPrompt,
+        config: {
+          temperature: 0,
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              needsSearch: { type: Type.BOOLEAN },
+              searchQuery: { type: Type.STRING },
+            },
+            required: ['needsSearch', 'searchQuery'],
+          },
+        },
+      });
+      const parsed = JSON.parse((response.text || '{}').trim());
+      if (typeof parsed?.needsSearch === 'boolean') {
+        return {
+          needsSearch: parsed.needsSearch,
+          searchQuery: (parsed.searchQuery || lastUserMsg).trim().slice(0, 350),
+        };
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  };
+
+  const classifyWithGroq = async () => {
+    const apiKey = process.env.GROQ_API_KEY?.trim();
+    if (!apiKey) return null;
+    try {
+      const resp = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify({
+          model: 'openai/gpt-oss-120b',
+          temperature: 0,
+          response_format: { type: 'json_object' },
+          messages: [
+            {
+              role: 'system',
+              content: 'Respond strictly with JSON: {"needsSearch": boolean, "searchQuery": string}',
+            },
+            { role: 'user', content: classifierPrompt },
+          ],
+        }),
+      });
+      if (!resp.ok) return null;
+      const data = await resp.json().catch(() => ({}));
+      const parsed = JSON.parse((data?.choices?.[0]?.message?.content || '{}').trim());
+      if (typeof parsed?.needsSearch === 'boolean') {
+        return {
+          needsSearch: parsed.needsSearch,
+          searchQuery: (parsed.searchQuery || lastUserMsg).trim().slice(0, 350),
+        };
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  };
+
+  const aiDecision = await Promise.race([
+    hasKey('GEMINI_API_KEY') ? classifyWithGemini() : classifyWithGroq(),
+    timeoutPromise,
+  ]);
+
+  if (aiDecision) {
+    return {
+      needsSearch: aiDecision.needsSearch || fallbackNeeded,
+      searchQuery: aiDecision.searchQuery || lastUserMsg,
+    };
+  }
+
+  return {
+    needsSearch: fallbackNeeded,
+    searchQuery: lastUserMsg,
+  };
+}
+
+function buildSystemInstruction(
+  memories,
+  searchContext,
+  customInstructions = '',
+  persona = 'general'
+) {
+  const today = new Date().toISOString().split('T')[0];
+  const parts = [
+    `You are SPLENDID AI, a precise, high-agency personal AI workspace assistant. Today's date is ${today}.`,
+    'Format responses clearly with rich Markdown, clean headings, and properly tagged fenced code blocks when sharing code.',
+  ];
+
+  const personaBlock = formatPersonaForPrompt(persona);
+  if (personaBlock) parts.push(personaBlock);
+
+  const customBlock = formatCustomInstructionsForPrompt(customInstructions);
+  if (customBlock) parts.push(customBlock);
+
+  const memoryBlock = formatMemoriesForPrompt(memories);
+  if (memoryBlock) parts.push(memoryBlock);
+
+  if (searchContext?.citations?.length) {
+    const snippetLines = searchContext.citations.map(
+      (c, i) => `[${i + 1}] ${c.title} (${c.url})\n${c.snippet}`
+    );
+    parts.push(
+      [
+        '## Live Web Search Context (Tavily)',
+        searchContext.answer ? `Direct Answer Summary: ${searchContext.answer}` : '',
+        'Sources:',
+        ...snippetLines,
+        'Ground your response in these live sources and cite relevant source numbers or links naturally.',
+      ]
+        .filter(Boolean)
+        .join('\n')
+    );
+  }
+
+  return parts.join('\n\n');
+}
+
+function buildOpenAIMessages(messages, systemInstruction, attachments) {
+  const formatted = [{ role: 'system', content: systemInstruction }];
+  const list = Array.isArray(messages) ? messages : [];
+
+  list.forEach((msg, index) => {
+    const isLast = index === list.length - 1;
+    const role = msg.role === 'assistant' ? 'assistant' : 'user';
+    let text = typeof msg.content === 'string' ? msg.content : '';
+
+    if (isLast && role === 'user' && Array.isArray(attachments) && attachments.length > 0) {
+      const docTexts = attachments
+        .filter((a) => a.textContent)
+        .map((a) => `\n\n[Attached File: ${a.name}]\n\`\`\`\n${a.textContent.slice(0, 12000)}\n\`\`\``);
+      const imgNotes = attachments
+        .filter((a) => !a.textContent && a.name)
+        .map((a) => `\n[Attached Media: ${a.name} (${a.mimeType || 'file'})]`);
+      text = `${text}${docTexts.join('')}${imgNotes.join('')}`.trim();
+    }
+
+    if (text) {
+      formatted.push({ role, content: text });
+    }
+  });
+
+  return formatted;
+}
+
+async function generateWithGeminiFallback(ai, params, signal) {
+  const candidates = ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'];
+  let lastError = null;
+  for (const model of candidates) {
+    if (signal?.aborted) {
+      throw new ProviderError('Request aborted or timed out.', 504, 'gemini');
+    }
+    try {
+      const configWithSignal = signal
+        ? { ...(params.config || {}), abortSignal: signal }
+        : params.config;
+      const response = await ai.models.generateContent({
+        ...params,
+        ...(configWithSignal ? { config: configWithSignal } : {}),
+        model,
+      });
+      return { response, model };
+    } catch (err) {
+      lastError = err;
+      if (signal?.aborted || err?.name === 'AbortError') {
+        throw new ProviderError('Gemini request timed out.', 504, 'gemini');
+      }
+      const msg = err?.message || '';
+      const status = Number(err?.status || err?.code || 0);
+      if (
+        status === 404 ||
+        status === 429 ||
+        status === 503 ||
+        msg.includes('NOT_FOUND') ||
+        msg.includes('no longer available') ||
+        msg.includes('high demand') ||
+        msg.includes('UNAVAILABLE')
+      ) {
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastError;
+}
+
+async function callGemini({ messages, systemInstruction, attachments, useGoogleSearch, signal }) {
+  const ai = getGeminiClient();
+  if (!ai) {
+    throw new ProviderError('GEMINI_API_KEY is not configured.', 503, 'gemini');
+  }
+
+  const startedAt = Date.now();
+  const list = Array.isArray(messages) ? messages : [];
+  const contents = list.map((msg, index) => {
+    const isLast = index === list.length - 1;
+    const role = msg.role === 'assistant' ? 'model' : 'user';
+    const parts = [];
+
+    if (isLast && role === 'user' && Array.isArray(attachments)) {
+      for (const att of attachments) {
+        if (att.dataUrl && att.mimeType) {
+          const base64 = att.dataUrl.includes(',') ? att.dataUrl.split(',')[1] : att.dataUrl;
+          if (base64) {
+            parts.push({
+              inlineData: {
+                mimeType: att.mimeType,
+                data: base64,
+              },
+            });
+          }
+        }
+        if (att.textContent) {
+          parts.push({
+            text: `[Attached File: ${att.name}]\n${att.textContent.slice(0, 20000)}`,
+          });
+        }
+      }
+    }
+
+    if (msg.content) {
+      parts.push({ text: msg.content });
+    }
+    if (parts.length === 0) {
+      parts.push({ text: ' ' });
+    }
+    return { role, parts };
+  });
+
+  const config = {
+    systemInstruction,
+  };
+  if (useGoogleSearch) {
+    config.tools = [{ googleSearch: {} }];
+  }
+
+  try {
+    const { response, model } = await generateWithGeminiFallback(
+      ai,
+      {
+        contents,
+        config,
+      },
+      signal
+    );
+
+    const groundingChunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks || [];
+    const citations = groundingChunks
+      .filter((c) => c?.web?.uri)
+      .map((c) => ({
+        title: c.web.title || c.web.uri,
+        url: c.web.uri,
+        snippet: '',
+      }));
+
+    return {
+      text: (response.text || '').trim(),
+      modelId: model,
+      modelLabel: model === 'gemini-4-hydrogen' ? 'Gemini 4 Flash' : 'Gemini 3.5 Flash Lite',
+      provider: 'gemini',
+      latencyMs: Date.now() - startedAt,
+      citations,
+      searchProvider: citations.length > 0 ? 'gemini_grounding' : null,
+    };
+  } catch (err) {
+    const status = err?.status || err?.code || 500;
+    let cleanMsg = err?.message || 'Gemini request failed';
+    try {
+      const parsed = JSON.parse(cleanMsg);
+      if (parsed?.error?.message) cleanMsg = parsed.error.message;
+    } catch {
+      // Keep original message
+    }
+    throw new ProviderError(cleanMsg, Number(status) || 500, 'gemini');
+  }
+}
+
+async function callGroq({ messages, systemInstruction, attachments, useBrowserSearch, signal }) {
+  const apiKey = process.env.GROQ_API_KEY?.trim();
+  if (!apiKey) {
+    throw new ProviderError('GROQ_API_KEY is not configured.', 503, 'groq');
+  }
+
+  const startedAt = Date.now();
+  const formattedMessages = buildOpenAIMessages(messages, systemInstruction, attachments);
+
+  const doRequest = async (withSearch) => {
+    const body = {
+      model: 'openai/gpt-oss-120b',
+      messages: formattedMessages,
+      temperature: 0.6,
+    };
+    if (withSearch) {
+      body.tools = [{ type: 'browser_search' }];
+    }
+    const resp = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify(body),
+      ...(signal ? { signal } : {}),
+    });
+    const data = await resp.json().catch(() => ({}));
+    return { resp, data };
+  };
+
+  let { resp, data } = await doRequest(Boolean(useBrowserSearch));
+  if (!resp.ok && useBrowserSearch && resp.status === 400 && !signal?.aborted) {
+    // Retry without browser_search if rejected
+    ({ resp, data } = await doRequest(false));
+  }
+
+  if (!resp.ok) {
+    throw new ProviderError(
+      data?.error?.message || `Groq HTTP ${resp.status}`,
+      resp.status,
+      'groq'
+    );
+  }
+
+  const choice = data?.choices?.[0]?.message || {};
+  const executedTools = choice?.executed_tools || [];
+  const citations = [];
+  for (const tool of executedTools) {
+    const results = tool?.search_results?.results || [];
+    for (const r of results) {
+      if (r?.url) {
+        citations.push({ title: r.title || r.url, url: r.url, snippet: r.content || '' });
+      }
+    }
+  }
+
+  return {
+    text: (choice?.content || '').trim(),
+    modelId: 'openai/gpt-oss-120b',
+    modelLabel: 'Groq GPT-OSS 120B',
+    provider: 'groq',
+    latencyMs: Date.now() - startedAt,
+    citations,
+    searchProvider: citations.length > 0 ? 'groq_browser_search' : null,
+  };
+}
+
+async function callOpenRouter({ modelId, messages, systemInstruction, attachments, signal }) {
+  const apiKey = process.env.OPENROUTER_API_KEY?.trim();
+  if (!apiKey) {
+    throw new ProviderError('OPENROUTER_API_KEY is not configured.', 503, 'openrouter');
+  }
+
+  const startedAt = Date.now();
+  const formattedMessages = buildOpenAIMessages(messages, systemInstruction, attachments);
+
+  const attemptModel = async (slug) => {
+    const resp = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+        'HTTP-Referer': process.env.APP_URL || 'https://splendid-ai.vercel.app',
+        'X-Title': 'SPLENDID AI',
+      },
+      body: JSON.stringify({
+        model: slug,
+        messages: formattedMessages,
+      }),
+      ...(signal ? { signal } : {}),
+    });
+    const data = await resp.json().catch(() => ({}));
+    return { resp, data, slug };
+  };
+
+  let result = await attemptModel(modelId);
+  if (
+    !result.resp.ok &&
+    !signal?.aborted &&
+    modelId !== 'openrouter/free' &&
+    [400, 404, 429, 502, 503].includes(result.resp.status)
+  ) {
+    result = await attemptModel('openrouter/free');
+  }
+
+  if (!result.resp.ok) {
+    throw new ProviderError(
+      result.data?.error?.message || `OpenRouter HTTP ${result.resp.status}`,
+      result.resp.status,
+      'openrouter'
+    );
+  }
+
+  const text = (result.data?.choices?.[0]?.message?.content || '').trim();
+  const meta = getModelMeta(result.slug);
+
+  return {
+    text,
+    modelId: result.slug,
+    modelLabel: meta.label,
+    provider: 'openrouter',
+    latencyMs: Date.now() - startedAt,
+    citations: [],
+    searchProvider: null,
+  };
+}
+
+async function callCloudflare({ messages, systemInstruction, attachments, signal }) {
+  const apiKey = process.env.CLOUDFLARE_API_KEY?.trim();
+  const accountId = process.env.CLOUDFLARE_ACCOUNT_ID?.trim();
+  if (!apiKey || !accountId) {
+    throw new ProviderError('CLOUDFLARE_API_KEY or CLOUDFLARE_ACCOUNT_ID is not configured.', 503, 'cloudflare');
+  }
+
+  const startedAt = Date.now();
+  const formattedMessages = buildOpenAIMessages(messages, systemInstruction, attachments);
+  const url = `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/@cf/meta/llama-3.3-70b-instruct-fp8-fast`;
+
+  const resp = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${apiKey}`,
+    },
+    body: JSON.stringify({
+      messages: formattedMessages,
+    }),
+    ...(signal ? { signal } : {}),
+  });
+
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok || data?.success === false) {
+    const errMsg = data?.errors?.[0]?.message || `Cloudflare HTTP ${resp.status}`;
+    throw new ProviderError(errMsg, resp.status || 500, 'cloudflare');
+  }
+
+  const text = (data?.result?.response || data?.result?.choices?.[0]?.message?.content || '').trim();
+  return {
+    text,
+    modelId: '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+    modelLabel: 'Cloudflare Llama 3.3 70B',
+    provider: 'cloudflare',
+    latencyMs: Date.now() - startedAt,
+    citations: [],
+    searchProvider: null,
+  };
+}
+
+async function callModelById({
+  modelId,
+  messages,
+  systemInstruction,
+  attachments,
+  useNativeSearchFallback,
+  signal,
+}) {
+  if (modelId === 'gemini-4-hydrogen' || modelId === 'gemini-2.5-flash' || modelId === 'gemini-3.5-flash-lite') {
+    return callGemini({
+      messages,
+      systemInstruction,
+      attachments,
+      useGoogleSearch: useNativeSearchFallback,
+      signal,
+    });
+  }
+  if (modelId === 'openai/gpt-oss-120b') {
+    return callGroq({
+      messages,
+      systemInstruction,
+      attachments,
+      useBrowserSearch: useNativeSearchFallback,
+      signal,
+    });
+  }
+  if (modelId === '@cf/meta/llama-3.3-70b-instruct-fp8-fast') {
+    return callCloudflare({ messages, systemInstruction, attachments, signal });
+  }
+  return callOpenRouter({ modelId, messages, systemInstruction, attachments, signal });
+}
+
+async function handleExtractMemories(req, res) {
+  const { userMessage = '', existingMemories = [] } = req.body || {};
+  if (!userMessage.trim() || userMessage.trim().startsWith('/image')) {
+    return res.status(200).json({ memories: [] });
+  }
+
+  const ai = getGeminiClient();
+  if (!ai) {
+    return res.status(200).json({ memories: [] });
+  }
+
+  try {
+    const existingList = (existingMemories || [])
+      .map((m) => (typeof m === 'string' ? m : m?.content || ''))
+      .filter(Boolean)
+      .slice(0, 50);
+
+    const prompt = [
+      'Analyze this user message and extract ONLY durable, long-term personal facts, preferences, ongoing project details, or explicit assistant instructions worth remembering across future chats.',
+      'Do NOT extract ephemeral one-off questions, greetings, or facts already listed in Existing Memories.',
+      'Keep each memory concise (under 140 characters). Return an empty array [] if nothing new is worth saving.',
+      '',
+      `Existing Memories:\n${existingList.length ? existingList.map((m) => `- ${m}`).join('\n') : '(none)'}`,
+      '',
+      `User Message:\n${userMessage}`,
+    ].join('\n');
+
+    const { response } = await generateWithGeminiFallback(ai, {
+      contents: prompt,
+      config: {
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              content: { type: Type.STRING },
+              category: { type: Type.STRING },
+            },
+            required: ['content', 'category'],
+          },
+        },
+      },
+    });
+
+    const parsed = JSON.parse((response.text || '[]').trim());
+    const unique = deduplicateMemories(existingMemories, Array.isArray(parsed) ? parsed : []);
+    return res.status(200).json({ memories: unique });
+  } catch {
+    return res.status(200).json({ memories: [] });
+  }
+}
+
+async function handleAutoTitle(req, res) {
+  const { userMessage = '' } = req.body || {};
+  const fallback = deriveChatTitle(userMessage);
+  const ai = getGeminiClient();
+  if (!ai || !userMessage.trim()) {
+    return res.status(200).json({ title: fallback });
+  }
+
+  try {
+    const { response } = await generateWithGeminiFallback(ai, {
+      contents: `Create a concise 3 to 6 word title (no quotes, no trailing punctuation) summarizing this prompt:\n\n${userMessage.slice(0, 500)}`,
+    });
+    const title = (response.text || '').replace(/["'\n]/g, '').trim().slice(0, 80);
+    return res.status(200).json({ title: title || fallback });
+  } catch {
+    return res.status(200).json({ title: fallback });
+  }
+}
+
+async function handleFollowUps(req, res) {
+  const { userMessage = '', assistantMessage = '', persona = 'general' } = req.body || {};
+  const fallback = buildFollowUpSuggestions({
+    prompt: userMessage,
+    responseText: assistantMessage,
+    persona,
+  });
+
+  if (!userMessage.trim() && !assistantMessage.trim()) {
+    return res.status(200).json({ followUps: fallback });
+  }
+
+  const prompt = [
+    'Generate exactly 3 short, high-value follow-up questions or next-step prompts the user could click next.',
+    'Each suggestion must be concise (under 65 characters), actionable, directly tailored to the conversation below, and have no leading numbers or bullet symbols.',
+    '',
+    `User Prompt:\n${String(userMessage).slice(0, 600)}`,
+    '',
+    `Assistant Reply:\n${String(assistantMessage).slice(0, 1400)}`,
+  ].join('\n');
+
+  try {
+    const ai = getGeminiClient();
+    if (ai) {
+      const result = await withAbortTimeout(
+        (signal) =>
+          generateWithGeminiFallback(
+            ai,
+            {
+              contents: prompt,
+              config: {
+                temperature: 0.5,
+                responseMimeType: 'application/json',
+                responseSchema: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                },
+              },
+            },
+            signal
+          ),
+        2500,
+        'FollowUps'
+      );
+      const parsed = JSON.parse((result.response.text || '[]').trim());
+      if (Array.isArray(parsed)) {
+        const clean = parsed
+          .filter((item) => typeof item === 'string' && item.trim().length >= 4)
+          .map((item) => item.trim().slice(0, 72))
+          .slice(0, 3);
+        if (clean.length === 3) {
+          return res.status(200).json({ followUps: clean });
+        }
+      }
+    }
+  } catch {
+    // Fall back cleanly to deterministic suggestions
+  }
+
+  return res.status(200).json({ followUps: fallback });
+}
+
+export default async function handler(req, res) {
+  if (req.method !== 'POST') {
+    return res.status(405).json({ error: 'Method not allowed' });
+  }
+
+  const { action = 'chat' } = req.body || {};
+  if (action === 'extract_memories') {
+    return handleExtractMemories(req, res);
+  }
+  if (action === 'auto_title') {
+    return handleAutoTitle(req, res);
+  }
+  if (action === 'follow_ups') {
+    return handleFollowUps(req, res);
+  }
+
+  const startedAt = Date.now();
+  const {
+    messages = [],
+    memories = [],
+    customInstructions = '',
+    persona = 'general',
+    intelligenceMode = 'auto',
+    selectedModel = 'gemini-4-hydrogen',
+    compareModels = ['gemini-4-hydrogen', 'openai/gpt-oss-120b'],
+    attachments = [],
+  } = req.body || {};
+
+  const lastUserMsg = [...messages].reverse().find((m) => m.role === 'user')?.content || '';
+  if (!lastUserMsg.trim() && (!Array.isArray(attachments) || attachments.length === 0)) {
+    return res.status(400).json({ error: 'Prompt or attachment is required.' });
+  }
+
+  const personaPreset = getPersonaPreset(persona);
+  const effectiveMode = personaPreset.activatesCouncil ? 'council' : intelligenceMode;
+
+  // Step 1: Automatic AI-Driven Web Search Detection (or forced when Deep Researcher persona is active)
+  const searchDecision = await detectWebSearchIntentWithAI(lastUserMsg, messages);
+  const shouldSearch = Boolean(personaPreset.activatesWebSearch || searchDecision.needsSearch);
+  let tavilyContext = null;
+  if (shouldSearch) {
+    tavilyContext = await runTavilySearch(searchDecision.searchQuery || lastUserMsg);
+  }
+  const useNativeSearchFallback = shouldSearch && !tavilyContext;
+  const systemInstruction = buildSystemInstruction(
+    memories,
+    tavilyContext,
+    customInstructions,
+    personaPreset.id
+  );
+  const baseCitations = tavilyContext?.citations || [];
+  const baseSearchProvider = tavilyContext ? 'tavily' : null;
+
+  try {
+    // Mode 1: Smart Auto-Router + Failsafe Chain
+    if (effectiveMode === 'auto') {
+      const hasAttachment = Array.isArray(attachments) && attachments.length > 0;
+      const route = classifyAutoRoute(lastUserMsg, hasAttachment);
+
+      // Build ordered candidate chain: Primary -> Cloudflare Failsafe -> Remaining configured providers
+      const candidateOrder = [route.modelId];
+      if (!candidateOrder.includes('@cf/meta/llama-3.3-70b-instruct-fp8-fast')) {
+        candidateOrder.push('@cf/meta/llama-3.3-70b-instruct-fp8-fast');
+      }
+      for (const fallbackId of ['gemini-4-hydrogen', 'openai/gpt-oss-120b', 'openrouter/free']) {
+        if (!candidateOrder.includes(fallbackId)) {
+          candidateOrder.push(fallbackId);
+        }
+      }
+
+      const errors = [];
+      for (let i = 0; i < candidateOrder.length; i++) {
+        const candidateId = candidateOrder[i];
+        try {
+          const result = await callModelById({
+            modelId: candidateId,
+            messages,
+            systemInstruction,
+            attachments,
+            useNativeSearchFallback,
+          });
+          const mergedCitations = baseCitations.length > 0 ? baseCitations : result.citations;
+          const searchProvider = baseSearchProvider || result.searchProvider;
+
+          return res.status(200).json({
+            mode: 'auto',
+            text: result.text,
+            modelId: result.modelId,
+            modelLabel: result.modelLabel,
+            provider: result.provider,
+            routeReason: i === 0 ? route.reason : `Failsafe fallback (${route.reason})`,
+            fallbackUsed: i > 0,
+            citations: mergedCitations,
+            searchProvider,
+            tavilyUsed: searchProvider === 'tavily',
+            followUps: buildFollowUpSuggestions({
+              prompt: lastUserMsg,
+              responseText: result.text,
+              hasCitations: mergedCitations.length > 0,
+              persona: personaPreset.id,
+            }),
+            latencyMs: Date.now() - startedAt,
+          });
+        } catch (err) {
+          errors.push(`${candidateId}: ${err.message}`);
+        }
+      }
+
+      return res.status(503).json({
+        error: `No configured AI provider could complete the request. Details: ${errors.join(' | ')}`,
+      });
+    }
+
+    // Mode 2: Council / Best-Answer Mode (6-Second Per-Model AbortController Timeout Guard)
+    if (effectiveMode === 'council') {
+      const councilTargets = [
+        'gemini-4-hydrogen',
+        'openai/gpt-oss-120b',
+        'nvidia/nemotron-3-ultra-550b-a55b:free',
+        '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+      ];
+
+      const settled = await Promise.allSettled(
+        councilTargets.map((modelId) => {
+          const meta = getModelMeta(modelId);
+          return withAbortTimeout(
+            (signal) =>
+              callModelById({
+                modelId,
+                messages,
+                systemInstruction,
+                attachments,
+                useNativeSearchFallback,
+                signal,
+              }),
+            COUNCIL_MODEL_TIMEOUT_MS,
+            meta.label
+          );
+        })
+      );
+
+      const councilDrafts = settled.map((resItem, idx) => {
+        const targetId = councilTargets[idx];
+        const meta = getModelMeta(targetId);
+        if (resItem.status === 'fulfilled') {
+          return {
+            modelId: resItem.value.modelId,
+            modelLabel: resItem.value.modelLabel,
+            provider: resItem.value.provider,
+            text: resItem.value.text,
+            latencyMs: resItem.value.latencyMs,
+            citations: resItem.value.citations || [],
+            searchProvider: resItem.value.searchProvider || null,
+            status: 'fulfilled',
+          };
+        }
+        return {
+          modelId: targetId,
+          modelLabel: meta.label,
+          provider: meta.provider,
+          text: '',
+          latencyMs: 0,
+          error: resItem.reason?.message || 'Unavailable',
+          status: 'rejected',
+        };
+      });
+
+      const successful = councilDrafts.filter((d) => d.status === 'fulfilled' && d.text);
+      if (successful.length === 0) {
+        return res.status(503).json({
+          error: 'All council models failed or timed out. Check System Status / API Health.',
+          councilDrafts,
+        });
+      }
+
+      // Collect any native search citations from drafts if Tavily wasn't used
+      const draftCitations = successful.flatMap((d) => d.citations || []);
+      const mergedCitations = baseCitations.length > 0 ? baseCitations : draftCitations;
+      const searchProvider =
+        baseSearchProvider || successful.find((d) => d.searchProvider)?.searchProvider || null;
+
+      let synthesizedText = successful[0].text;
+      let judgeLabel =
+        successful.length === 1
+          ? `Council (${successful[0].modelLabel})`
+          : `Council (${successful.length} models)`;
+
+      const ai = getGeminiClient();
+      if (ai && successful.length > 1) {
+        const judgePrompt = [
+          'You are the Master Judge & Synthesizer for SPLENDID AI.',
+          `User Question:\n${lastUserMsg}`,
+          '',
+          'Below are independent responses from multiple AI models that finished within the timeout window. Synthesize the single most accurate, thorough, well-structured final answer by combining their strongest insights, resolving contradictions, and omitting fluff.',
+          '',
+          ...successful.map(
+            (d, i) => `### Draft ${i + 1}: ${d.modelLabel}\n${d.text}`
+          ),
+        ].join('\n\n');
+
+        try {
+          const { response: judgeResp } = await withAbortTimeout(
+            (signal) =>
+              generateWithGeminiFallback(
+                ai,
+                {
+                  contents: judgePrompt,
+                  config: { systemInstruction },
+                },
+                signal
+              ),
+            COUNCIL_MODEL_TIMEOUT_MS,
+            'Gemini Judge'
+          );
+          if (judgeResp.text?.trim()) {
+            synthesizedText = judgeResp.text.trim();
+            judgeLabel = `Council (${successful.length} models -> Gemini Judge)`;
+          }
+        } catch {
+          // Keep strongest finished draft if Judge times out or fails
+        }
+      }
+
+      return res.status(200).json({
+        mode: 'council',
+        text: synthesizedText,
+        modelId: 'council',
+        modelLabel: judgeLabel,
+        provider: 'council',
+        councilDrafts,
+        citations: mergedCitations,
+        searchProvider,
+        tavilyUsed: searchProvider === 'tavily',
+        followUps: buildFollowUpSuggestions({
+          prompt: lastUserMsg,
+          responseText: synthesizedText,
+          hasCitations: mergedCitations.length > 0,
+          persona: personaPreset.id,
+        }),
+        latencyMs: Date.now() - startedAt,
+      });
+    }
+
+    // Mode 3: Compare Side-by-Side Mode
+    if (effectiveMode === 'compare') {
+      const targets = (Array.isArray(compareModels) ? compareModels : [])
+        .filter(Boolean)
+        .slice(0, 3);
+      if (targets.length < 2) {
+        return res.status(400).json({ error: 'Select at least 2 models for Side-by-Side Comparison.' });
+      }
+
+      const settled = await Promise.allSettled(
+        targets.map((modelId) =>
+          callModelById({
+            modelId,
+            messages,
+            systemInstruction,
+            attachments,
+            useNativeSearchFallback,
+          })
+        )
+      );
+
+      const compareResults = settled.map((resItem, idx) => {
+        const targetId = targets[idx];
+        const meta = getModelMeta(targetId);
+        if (resItem.status === 'fulfilled') {
+          return {
+            modelId: resItem.value.modelId,
+            modelLabel: resItem.value.modelLabel,
+            provider: resItem.value.provider,
+            text: resItem.value.text,
+            latencyMs: resItem.value.latencyMs,
+            citations: resItem.value.citations || [],
+            searchProvider: resItem.value.searchProvider || null,
+            error: null,
+          };
+        }
+        return {
+          modelId: targetId,
+          modelLabel: meta.label,
+          provider: meta.provider,
+          text: '',
+          latencyMs: 0,
+          citations: [],
+          error: resItem.reason?.message || 'Unavailable',
+        };
+      });
+
+      const mergedCitations =
+        baseCitations.length > 0
+          ? baseCitations
+          : compareResults.flatMap((r) => r.citations || []);
+      const searchProvider =
+        baseSearchProvider || compareResults.find((r) => r.searchProvider)?.searchProvider || null;
+
+      const compareText = compareResults.find((r) => r.text)?.text || 'Comparison complete.';
+      return res.status(200).json({
+        mode: 'compare',
+        text: compareText,
+        modelId: targets.join(' vs '),
+        modelLabel: `Compare (${compareResults.map((r) => r.modelLabel).join(' vs ')})`,
+        provider: 'compare',
+        compareResults,
+        citations: mergedCitations,
+        searchProvider,
+        tavilyUsed: searchProvider === 'tavily',
+        followUps: buildFollowUpSuggestions({
+          prompt: lastUserMsg,
+          responseText: compareText,
+          hasCitations: mergedCitations.length > 0,
+          persona: personaPreset.id,
+        }),
+        latencyMs: Date.now() - startedAt,
+      });
+    }
+
+    // Mode 4: Manual Model Picker
+    const result = await callModelById({
+      modelId: selectedModel,
+      messages,
+      systemInstruction,
+      attachments,
+      useNativeSearchFallback,
+    });
+    const mergedCitations = baseCitations.length > 0 ? baseCitations : result.citations;
+    const searchProvider = baseSearchProvider || result.searchProvider;
+
+    return res.status(200).json({
+      mode: 'manual',
+      text: result.text,
+      modelId: result.modelId,
+      modelLabel: result.modelLabel,
+      provider: result.provider,
+      citations: mergedCitations,
+      searchProvider,
+      tavilyUsed: searchProvider === 'tavily',
+      followUps: buildFollowUpSuggestions({
+        prompt: lastUserMsg,
+        responseText: result.text,
+        hasCitations: mergedCitations.length > 0,
+        persona: personaPreset.id,
+      }),
+      latencyMs: Date.now() - startedAt,
+    });
+  } catch (err) {
+    const status = err instanceof ProviderError ? err.status : 500;
+    return res.status(status).json({
+      error: err instanceof Error ? err.message : 'Unexpected server error',
+    });
+  }
+}
