@@ -9,6 +9,7 @@ import {
   LogOut,
   MessageSquare,
   Pencil,
+  Pin,
   Plus,
   Search,
   Settings,
@@ -39,6 +40,7 @@ interface SidebarProps {
   onNewChat: () => void;
   onRenameChat: (chatId: string, title: string) => void;
   onDeleteChat: (chatId: string) => void;
+  onTogglePinChat: (chatId: string) => void;
   templates: PromptTemplate[];
   onAddTemplate: (data: {
     title: string;
@@ -104,6 +106,7 @@ export function Sidebar({
   onNewChat,
   onRenameChat,
   onDeleteChat,
+  onTogglePinChat,
   templates,
   onAddTemplate,
   onUpdateTemplate,
@@ -325,88 +328,128 @@ export function Sidebar({
               <span className="font-mono tabular-nums">{filteredChats.length}</span>
             </div>
 
-            {filteredChats.length === 0 ? (
+                        {filteredChats.length === 0 ? (
               <p className="px-2 py-6 text-xs text-slate-500 text-center">
                 {searchQuery ? 'No matching chats found.' : 'Start a conversation to save it here.'}
               </p>
             ) : (
-              <div className="space-y-1">
-                {filteredChats.map((chat) => {
-                  const isActive = chat.id === activeChatId;
-                  const isEditing = editingChatId === chat.id;
+              <div className="space-y-3">
+                {(() => {
+                  const pinnedList = filteredChats.filter((c) => c.pinned);
+                  const unpinnedList = filteredChats.filter((c) => !c.pinned);
+
+                  const renderChatRow = (chat: ChatThread) => {
+                    const isActive = chat.id === activeChatId;
+                    const isEditing = editingChatId === chat.id;
+
+                    return (
+                      <div
+                        key={chat.id}
+                        className={`group flex items-center gap-1.5 rounded-lg px-2 py-1.5 transition-colors ${
+                          isActive
+                            ? 'bg-[#1A2130] text-white'
+                            : 'text-slate-300 hover:bg-white/5 hover:text-white'
+                        }`}
+                      >
+                        {isEditing ? (
+                          <form
+                            className="flex-1 flex items-center gap-1"
+                            onSubmit={(e) => {
+                              e.preventDefault();
+                              commitRename(chat.id);
+                            }}
+                          >
+                            <input
+                              type="text"
+                              value={editingTitle}
+                              onChange={(e) => setEditingTitle(e.target.value)}
+                              autoFocus
+                              aria-label={`Rename chat ${chat.title}`}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Escape') setEditingChatId(null);
+                              }}
+                              className="flex-1 min-w-0 px-2 py-1 text-xs rounded bg-[#0B0D11] border border-blue-500 text-white focus:outline-none"
+                            />
+                            <button
+                              type="submit"
+                              aria-label={`Save title for ${chat.title}`}
+                              className="p-1 text-emerald-400 hover:text-emerald-300"
+                            >
+                              <Check className="w-3.5 h-3.5" />
+                            </button>
+                          </form>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onSelectChat(chat.id);
+                                onClose();
+                              }}
+                              className="flex-1 min-w-0 flex items-center gap-2 text-left py-1 text-xs"
+                            >
+                              <MessageSquare className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                              <span className="truncate">{chat.title}</span>
+                            </button>
+                            <div className="flex items-center gap-0.5 opacity-90 lg:opacity-0 lg:group-hover:opacity-100 focus-within:opacity-100 transition-opacity shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => onTogglePinChat(chat.id)}
+                                aria-label={chat.pinned ? `Unpin '${chat.title}'` : `Pin '${chat.title}'`}
+                                className={`p-1 rounded transition-colors ${
+                                  chat.pinned
+                                    ? 'text-blue-400 bg-blue-500/10'
+                                    : 'text-slate-400 hover:text-white hover:bg-white/10'
+                                }`}
+                              >
+                                <Pin className="w-3 h-3" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => startRename(chat)}
+                                aria-label={`Rename '${chat.title}'`}
+                                className="p-1 rounded text-slate-400 hover:text-white hover:bg-white/10"
+                              >
+                                <Pencil className="w-3 h-3" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onDeleteChat(chat.id)}
+                                aria-label={`Delete '${chat.title}'`}
+                                className="p-1 rounded text-slate-400 hover:text-red-400 hover:bg-white/10"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                              </button>
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    );
+                  };
 
                   return (
-                    <div
-                      key={chat.id}
-                      className={`group flex items-center gap-1.5 rounded-lg px-2 py-1.5 transition-colors ${
-                        isActive
-                          ? 'bg-[#1A2130] text-white'
-                          : 'text-slate-300 hover:bg-white/5 hover:text-white'
-                      }`}
-                    >
-                      {isEditing ? (
-                        <form
-                          className="flex-1 flex items-center gap-1"
-                          onSubmit={(e) => {
-                            e.preventDefault();
-                            commitRename(chat.id);
-                          }}
-                        >
-                          <input
-                            type="text"
-                            value={editingTitle}
-                            onChange={(e) => setEditingTitle(e.target.value)}
-                            autoFocus
-                            aria-label={`Rename chat ${chat.title}`}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Escape') setEditingChatId(null);
-                            }}
-                            className="flex-1 min-w-0 px-2 py-1 text-xs rounded bg-[#0B0D11] border border-blue-500 text-white focus:outline-none"
-                          />
-                          <button
-                            type="submit"
-                            aria-label={`Save title for ${chat.title}`}
-                            className="p-1 text-emerald-400 hover:text-emerald-300"
-                          >
-                            <Check className="w-3.5 h-3.5" />
-                          </button>
-                        </form>
-                      ) : (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              onSelectChat(chat.id);
-                              onClose();
-                            }}
-                            className="flex-1 min-w-0 flex items-center gap-2 text-left py-1 text-xs"
-                          >
-                            <MessageSquare className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                            <span className="truncate">{chat.title}</span>
-                          </button>
-                          <div className="flex items-center gap-0.5 opacity-80 lg:opacity-0 lg:group-hover:opacity-100 focus-within:opacity-100 transition-opacity shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => startRename(chat)}
-                              aria-label={`Rename '${chat.title}'`}
-                              className="p-1 rounded text-slate-400 hover:text-white hover:bg-white/10"
-                            >
-                              <Pencil className="w-3 h-3" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => onDeleteChat(chat.id)}
-                              aria-label={`Delete '${chat.title}'`}
-                              className="p-1 rounded text-slate-400 hover:text-red-400 hover:bg-white/10"
-                            >
-                              <Trash2 className="w-3 h-3" />
-                            </button>
-                          </div>
-                        </>
+                    <>
+                      {pinnedList.length > 0 && (
+                        <div className="space-y-1">
+                          <p className="px-1 text-[11px] font-semibold tracking-wider text-blue-400 uppercase">
+                            Pinned
+                          </p>
+                          <div className="space-y-1">{pinnedList.map(renderChatRow)}</div>
+                        </div>
                       )}
-                    </div>
+                      {unpinnedList.length > 0 && (
+                        <div className="space-y-1">
+                          {pinnedList.length > 0 && (
+                            <p className="px-1 pt-2 text-[11px] font-semibold tracking-wider text-slate-400 uppercase">
+                              Recent
+                            </p>
+                          )}
+                          <div className="space-y-1">{unpinnedList.map(renderChatRow)}</div>
+                        </div>
+                      )}
+                    </>
                   );
-                })}
+                })()}
               </div>
             )}
           </>

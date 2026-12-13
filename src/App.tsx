@@ -114,8 +114,20 @@ export default function App() {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [authMessage, setAuthMessage] = useState<string | null>(null);
+  const [mousePos, setMousePos] = useState({ x: 0, y: 0 });
 
   const urlPrefix = useMemo(() => getClientUrlPrefix(), []);
+
+  useEffect(() => {
+    const handleMouseMove = (e: MouseEvent) => {
+      const { innerWidth, innerHeight } = window;
+      const x = (e.clientX / innerWidth - 0.5) * 35;
+      const y = (e.clientY / innerHeight - 0.5) * 35;
+      setMousePos({ x, y });
+    };
+    window.addEventListener('mousemove', handleMouseMove, { passive: true });
+    return () => window.removeEventListener('mousemove', handleMouseMove);
+  }, []);
 
   const [chats, setChats] = useState<ChatThread[]>([]);
   const [activeChatId, setActiveChatId] = useState<string | null>(() => {
@@ -347,6 +359,22 @@ export default function App() {
     await deleteChatRecord(uid, chatId);
   };
 
+  const handleTogglePinChat = async (chatId: string) => {
+    const uid = user?.uid || null;
+    const target = chats.find((c) => c.id === chatId);
+    if (!target) return;
+    const nextPinned = !target.pinned;
+    setChats((prev) =>
+      prev
+        .map((c) => (c.id === chatId ? { ...c, pinned: nextPinned } : c))
+        .sort((a, b) => {
+          if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+          return (b.updatedAt || 0) - (a.updatedAt || 0);
+        })
+    );
+    await updateChatRecord(uid, chatId, { pinned: nextPinned });
+  };
+
   const handleToggleCompareModel = (modelId: string) => {
     setCompareModels((prev) => {
       if (prev.includes(modelId)) {
@@ -489,8 +517,8 @@ export default function App() {
     attachments: Attachment[];
   }) => {
     const intent = detectPromptIntent(userPrompt, attachments.length > 0);
-    const isImageRequest = intent.type === 'image';
-    const cleanPrompt = isImageRequest ? intent.prompt || userPrompt : userPrompt;
+    const isImageRequest = intent.type === 'image' || persona === 'image_generation';
+    const cleanPrompt = isImageRequest ? (persona === 'image_generation' ? userPrompt : intent.prompt || userPrompt) : userPrompt;
 
     if (isImageRequest) {
       const startedAt = Date.now();
@@ -670,7 +698,8 @@ export default function App() {
   }) => {
     const uid = user?.uid || null;
     const intent = detectPromptIntent(prompt, attachments.length > 0);
-    const cleanPrompt = intent.type === 'image' ? intent.prompt || prompt : prompt;
+    const isImageRequest = intent.type === 'image' || persona === 'image_generation';
+    const cleanPrompt = isImageRequest ? (persona === 'image_generation' ? prompt : intent.prompt || prompt) : prompt;
 
     if (!cleanPrompt && attachments.length === 0) return;
 
@@ -959,7 +988,23 @@ export default function App() {
 
   return (
     <MotionConfig reducedMotion="user">
-      <div className="h-dvh w-full overflow-hidden flex bg-[#09090B] text-zinc-100">
+      <div className="h-dvh w-full overflow-hidden flex bg-[#06070A] text-zinc-100 relative">
+        {/* Ambient Refractive Background Orbs with Mouse Parallax */}
+        <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden z-0">
+          <div
+            className="ambient-orb-1 absolute -top-40 -left-40 w-[550px] h-[550px] rounded-full bg-indigo-600/[0.13] blur-[120px] transition-transform duration-700 ease-out"
+            style={{ transform: `translate3d(${mousePos.x * 0.8}px, ${mousePos.y * 0.8}px, 0)` }}
+          />
+          <div
+            className="ambient-orb-2 absolute top-1/3 -right-32 w-[500px] h-[500px] rounded-full bg-cyan-500/[0.12] blur-[120px] transition-transform duration-700 ease-out"
+            style={{ transform: `translate3d(${-mousePos.x * 1.1}px, ${-mousePos.y * 1.1}px, 0)` }}
+          />
+          <div
+            className="ambient-orb-3 absolute -bottom-32 left-1/4 w-[600px] h-[600px] rounded-full bg-violet-600/[0.11] blur-[140px] transition-transform duration-700 ease-out"
+            style={{ transform: `translate3d(${mousePos.x * 0.6}px, ${-mousePos.y * 0.9}px, 0)` }}
+          />
+        </div>
+
       <Sidebar
         isOpen={sidebarOpen}
         desktopOpen={desktopSidebarOpen}
@@ -973,6 +1018,7 @@ export default function App() {
         onNewChat={handleNewChat}
         onRenameChat={handleRenameChat}
         onDeleteChat={handleDeleteChat}
+        onTogglePinChat={handleTogglePinChat}
         templates={templates}
         onAddTemplate={handleAddTemplate}
         onUpdateTemplate={handleUpdateTemplate}

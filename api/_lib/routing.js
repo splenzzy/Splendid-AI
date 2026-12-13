@@ -338,6 +338,17 @@ export const PERSONA_PRESETS = [
       'Adopt the Web & Code Architect persona: prioritize production-grade architecture, clean modular code, accessibility, and responsive dark/light craft. When generating web UI or interactive demos, provide complete, self-contained HTML or React JSX/TSX code blocks so they can be previewed directly.',
   },
   {
+    id: 'image_generation',
+    label: 'Image Generation',
+    shortLabel: 'Image Gen',
+    description: 'Generates AI images directly from your prompt automatically',
+    activatesWebSearch: false,
+    activatesCouncil: false,
+    activatesImageGen: true,
+    systemPrompt:
+      'Adopt the Image Generation persona: you generate images directly based on the user prompt.',
+  },
+  {
     id: 'image_pro',
     label: 'Image Prompt Pro',
     shortLabel: 'Image Pro',

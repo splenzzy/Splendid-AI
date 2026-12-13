@@ -49,6 +49,7 @@ const MODE_SHORT: Record<IntelligenceMode, string> = {
 const PERSONA_ICONS: Record<PersonaPresetId, React.ComponentType<{ className?: string }>> = {
   general: Sparkles,
   architect: Code2,
+  image_generation: ImageIcon,
   image_pro: ImageIcon,
   researcher: Layers,
 };

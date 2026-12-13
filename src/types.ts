@@ -1,6 +1,6 @@
 export type IntelligenceMode = 'auto' | 'council' | 'compare' | 'manual';
 
-export type PersonaPresetId = 'general' | 'architect' | 'image_pro' | 'researcher';
+export type PersonaPresetId = 'general' | 'architect' | 'image_generation' | 'image_pro' | 'researcher';
 
 export interface CustomInstructionsSettings {
   content: string;
@@ -72,6 +72,7 @@ export interface ChatThread {
   userId: string;
   title: string;
   messages: ChatMessage[];
+  pinned?: boolean;
   createdAt: number;
   updatedAt: number;
 }

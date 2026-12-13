@@ -115,7 +115,10 @@ export function loadLocalChats(): ChatThread[] {
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed)
-      ? parsed.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
+      ? parsed.sort((a, b) => {
+          if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+          return (b.updatedAt || 0) - (a.updatedAt || 0);
+        })
       : [];
   } catch {
     return [];
@@ -168,17 +171,23 @@ export function subscribeChats(
   return onSnapshot(
     q,
     (snapshot) => {
-      const chats: ChatThread[] = snapshot.docs.map((d) => {
-        const data = d.data();
-        return {
-          id: data.id || d.id,
-          userId: data.userId || uid,
-          title: data.title || 'Untitled Chat',
-          messages: Array.isArray(data.messages) ? data.messages : [],
-          createdAt: toMillis(data.createdAt),
-          updatedAt: toMillis(data.updatedAt),
-        };
-      });
+      const chats: ChatThread[] = snapshot.docs
+        .map((d) => {
+          const data = d.data();
+          return {
+            id: data.id || d.id,
+            userId: data.userId || uid,
+            title: data.title || 'Untitled Chat',
+            messages: Array.isArray(data.messages) ? data.messages : [],
+            pinned: Boolean(data.pinned),
+            createdAt: toMillis(data.createdAt),
+            updatedAt: toMillis(data.updatedAt),
+          };
+        })
+        .sort((a, b) => {
+          if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+          return (b.updatedAt || 0) - (a.updatedAt || 0);
+        });
       onData(chats);
     },
     (err) => {
@@ -250,7 +259,7 @@ export async function createChatRecord(
 export async function updateChatRecord(
   uid: string | null,
   chatId: string,
-  updates: { title?: string; messages?: ChatMessage[] }
+  updates: { title?: string; messages?: ChatMessage[]; pinned?: boolean }
 ): Promise<void> {
   if (!uid || !db) {
     const chats = loadLocalChats();
@@ -261,11 +270,15 @@ export async function updateChatRecord(
               ...c,
               ...(updates.title !== undefined ? { title: updates.title.slice(0, 200) } : {}),
               ...(updates.messages !== undefined ? { messages: updates.messages } : {}),
+              ...(updates.pinned !== undefined ? { pinned: Boolean(updates.pinned) } : {}),
               updatedAt: Date.now(),
             }
           : c
       )
-      .sort((a, b) => b.updatedAt - a.updatedAt);
+      .sort((a, b) => {
+        if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+        return b.updatedAt - a.updatedAt;
+      });
     saveLocalChats(updated);
     return;
   }
@@ -279,6 +292,9 @@ export async function updateChatRecord(
   }
   if (updates.messages !== undefined) {
     payload.messages = sanitizeMessagesForFirestore(updates.messages);
+  }
+  if (updates.pinned !== undefined) {
+    payload.pinned = Boolean(updates.pinned);
   }
 
   try {

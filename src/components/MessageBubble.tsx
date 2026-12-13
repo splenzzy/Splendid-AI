@@ -77,7 +77,7 @@ export function MessageBubble({
     isStreaming ? 0 : fullText.length
   );
 
-  // Word-by-word fluid streaming effect when a new AI response arrives
+  // Silky smooth 60fps writing animation using requestAnimationFrame with cubic ease-out
   useEffect(() => {
     if (!isStreaming || !fullText) {
       setStreamCursor(fullText.length);
@@ -94,17 +94,32 @@ export function MessageBubble({
     }
 
     setStreamCursor(0);
-    let current = 0;
-    const interval = window.setInterval(() => {
-      current = getNextStreamIndex(current, fullText);
-      setStreamCursor(current);
-      if (current >= fullText.length) {
-        window.clearInterval(interval);
+    let animationFrameId: number;
+    const startTime = performance.now();
+    const targetDuration = Math.min(Math.max(fullText.length * 6, 350), 1600);
+
+    const updateStream = (now: number) => {
+      const elapsed = now - startTime;
+      const progress = Math.min(1, elapsed / targetDuration);
+      // Cubic ease-out for a smooth, fast start that gracefully settles
+      const eased = 1 - Math.pow(1 - progress, 3);
+      const targetIndex = Math.floor(eased * fullText.length);
+
+      setStreamCursor(targetIndex);
+
+      if (progress < 1) {
+        animationFrameId = requestAnimationFrame(updateStream);
+      } else {
+        setStreamCursor(fullText.length);
         onStreamComplete?.(message.id);
       }
-    }, 28);
+    };
 
-    return () => window.clearInterval(interval);
+    animationFrameId = requestAnimationFrame(updateStream);
+
+    return () => {
+      cancelAnimationFrame(animationFrameId);
+    };
   }, [isStreaming, fullText, message.id, onStreamComplete]);
 
   const activelyStreaming = isStreaming && streamCursor < fullText.length;
