@@ -24,9 +24,15 @@ export function ThinkingIndicator({ steps }: ThinkingIndicatorProps) {
 
   return (
     <motion.div
-      initial={{ opacity: 0, y: 12 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
+      initial={{ opacity: 0, y: 16, scale: 0.985 }}
+      animate={{ opacity: 1, y: 0, scale: 1 }}
+      transition={{
+        type: 'spring',
+        stiffness: 360,
+        damping: 28,
+        mass: 0.82,
+        opacity: { duration: 0.2, ease: [0.16, 1, 0.3, 1] },
+      }}
       role="status"
       aria-live="polite"
       className="flex items-start gap-3.5 py-2"

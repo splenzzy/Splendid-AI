@@ -25,9 +25,27 @@ import { getNextStreamIndex } from '../utils/streamText';
 import { AppLogo } from './AppLogo';
 import { MarkdownRenderer } from './MarkdownRenderer';
 
+const MESSAGE_INITIAL = {
+  opacity: 0,
+  y: 18,
+  scale: 0.985,
+};
+
+const MESSAGE_ANIMATE = {
+  opacity: 1,
+  y: 0,
+  scale: 1,
+};
+
 const MESSAGE_TRANSITION = {
-  duration: 0.24,
-  ease: [0.16, 1, 0.3, 1] as const,
+  type: 'spring' as const,
+  stiffness: 360,
+  damping: 28,
+  mass: 0.82,
+  opacity: {
+    duration: 0.22,
+    ease: [0.16, 1, 0.3, 1] as const,
+  },
 };
 
 interface MessageBubbleProps {
@@ -212,9 +230,10 @@ export function MessageBubble({
   if (message.role === 'user') {
     return (
       <motion.div
-        initial={{ opacity: 0, y: 12 }}
-        animate={{ opacity: 1, y: 0 }}
+        initial={MESSAGE_INITIAL}
+        animate={MESSAGE_ANIMATE}
         transition={MESSAGE_TRANSITION}
+        style={{ transformOrigin: 'bottom right' }}
         className="group flex flex-col items-end gap-1.5"
       >
         <div
@@ -321,9 +340,10 @@ export function MessageBubble({
 
   return (
     <motion.div
-      initial={{ opacity: 0, y: 12 }}
-      animate={{ opacity: 1, y: 0 }}
+      initial={MESSAGE_INITIAL}
+      animate={MESSAGE_ANIMATE}
       transition={MESSAGE_TRANSITION}
+      style={{ transformOrigin: 'bottom left' }}
       className="group w-full flex items-start gap-3.5"
     >
       {/* Exact Application Logo Avatar on Left */}
