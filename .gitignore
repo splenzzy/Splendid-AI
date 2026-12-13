@@ -4,5 +4,11 @@ dist/
 coverage/
 .DS_Store
 *.log
-.env*
+# Environment and secrets
+.env
+.env.*
+.env.local
+firebase-applet-config.json
+firebase_applet_config.xml
 !.env.example
+

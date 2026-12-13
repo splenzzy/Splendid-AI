@@ -6,6 +6,7 @@ import {
   FileJson,
   Globe,
   Link2,
+  Palette,
   Save,
   Settings,
   SlidersHorizontal,
@@ -14,7 +15,12 @@ import {
   X,
 } from 'lucide-react';
 import { MODEL_CATALOG } from '../../api/_lib/routing.js';
-import type { CustomInstructionsSettings, IntelligenceMode } from '../types';
+import type {
+  CustomInstructionsSettings,
+  GlassAccentId,
+  IntelligenceMode,
+} from '../types';
+import { GLASS_ACCENT_LIST } from '../utils/themeAccent';
 import { getClientUrlPrefix } from '../utils/urlPrefix';
 import { PWAInstallButton } from './PWAInstallButton';
 
@@ -35,6 +41,8 @@ interface ChatSettingsModalProps {
     content: string;
     enabled: boolean;
   }) => Promise<void>;
+  glassAccent: GlassAccentId;
+  onChangeGlassAccent: (accent: GlassAccentId) => void;
   onExportFullBackup: () => void;
   onExportChatsOnly: () => void;
   onImportBackupFile: (
@@ -98,6 +106,8 @@ export function ChatSettingsModal({
   onToggleCompareModel,
   customInstructions,
   onSaveCustomInstructions,
+  glassAccent,
+  onChangeGlassAccent,
   onExportFullBackup,
   onExportChatsOnly,
   onImportBackupFile,
@@ -175,12 +185,12 @@ export function ChatSettingsModal({
         role="dialog"
         aria-modal="true"
         aria-label="Chat Settings and Backup"
-        className="relative z-10 w-full max-w-xl max-h-[calc(100dvh-1.5rem)] sm:max-h-[calc(100dvh-2.5rem)] flex flex-col rounded-xl border border-white/10 bg-[#12161F] shadow-2xl overflow-hidden"
+        className="relative z-10 w-full max-w-xl max-h-[calc(100dvh-1.5rem)] sm:max-h-[calc(100dvh-2.5rem)] flex flex-col rounded-2xl liquid-glass-surface overflow-hidden"
       >
         {/* Pinned Header */}
-        <div className="shrink-0 flex items-center justify-between px-5 py-4 border-b border-white/10 bg-[#0F1219]">
+        <div className="shrink-0 flex items-center justify-between px-5 py-4 border-b border-white/[0.12] bg-white/[0.03]">
           <div className="flex items-center gap-2.5">
-            <Settings className="w-5 h-5 text-blue-400" />
+            <Settings className="w-5 h-5" style={{ color: 'var(--glass-accent)' }} />
             <h2 className="text-base font-semibold font-display text-white">
               Chat Settings & Backup
             </h2>
@@ -189,7 +199,7 @@ export function ChatSettingsModal({
             type="button"
             onClick={onClose}
             aria-label="Close Chat Settings"
-            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/5"
+            className="p-1.5 rounded-full liquid-glass-pill text-slate-300 hover:text-white"
           >
             <X className="w-4 h-4" />
           </button>
@@ -197,13 +207,75 @@ export function ChatSettingsModal({
 
         {/* Scrollable Settings Body */}
         <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-5 space-y-6">
+          {/* Liquid Glass Color Accent Customizer */}
+          <section className="space-y-3" aria-label="Liquid Glass Theme">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Palette className="w-4 h-4" style={{ color: 'var(--glass-accent)' }} />
+                <h3 className="text-xs font-semibold text-slate-100">
+                  Liquid Glass Accent
+                </h3>
+              </div>
+              <span
+                className="text-[11px] font-medium capitalize px-2.5 py-0.5 rounded-full liquid-glass-pill-active text-white"
+              >
+                {glassAccent}
+              </span>
+            </div>
+
+            <p className="text-[11px] text-slate-400 leading-relaxed">
+              Customize the ambient refractive orbs, glossy specular buttons, and glass highlights across your workspace.
+            </p>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              {GLASS_ACCENT_LIST.map((theme) => {
+                const active = glassAccent === theme.id;
+                return (
+                  <button
+                    key={theme.id}
+                    type="button"
+                    aria-pressed={active}
+                    aria-label={`Select ${theme.label} glass accent`}
+                    onClick={() => onChangeGlassAccent(theme.id)}
+                    className={`group text-left p-2.5 rounded-2xl transition-all duration-300 ${
+                      active
+                        ? 'liquid-glass-pill-active text-white'
+                        : 'liquid-glass-pill text-slate-200 hover:text-white'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 mb-2">
+                      <span
+                        aria-hidden="true"
+                        className="w-6 h-6 rounded-full border border-white/40 shadow-[inset_0_1.5px_1.5px_rgba(255,255,255,0.6)] transition-transform duration-300 group-hover:scale-110"
+                        style={{
+                          background: theme.swatchGradient,
+                          boxShadow: `inset 0 1.5px 1.5px rgba(255,255,255,0.55), 0 4px 14px ${theme.glowRgba}`,
+                        }}
+                      />
+                      {active && (
+                        <Check
+                          className="w-3.5 h-3.5 shrink-0"
+                          style={{ color: theme.accentSoftHex }}
+                        />
+                      )}
+                    </div>
+                    <p className="text-xs font-semibold">{theme.label}</p>
+                    <p className="text-[11px] text-slate-400 leading-snug mt-0.5">
+                      {theme.tagline}
+                    </p>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+
           {/* Global Custom Instructions */}
-          <section className="space-y-3" aria-label="Custom Instructions">
+          <section className="border-t border-white/[0.1] pt-5 space-y-3" aria-label="Custom Instructions">
             <form onSubmit={handleSaveInstructions} className="space-y-3">
               <div className="flex items-center justify-between gap-3">
                 <div className="flex items-center gap-2">
-                  <Sparkles className="w-4 h-4 text-blue-400" />
-                  <h3 className="text-xs font-semibold text-slate-200">
+                  <Sparkles className="w-4 h-4" style={{ color: 'var(--glass-accent)' }} />
+                  <h3 className="text-xs font-semibold text-slate-100">
                     Custom Instructions
                   </h3>
                 </div>
@@ -214,16 +286,15 @@ export function ChatSettingsModal({
                   aria-checked={draftEnabled}
                   aria-label="Enable global custom instructions"
                   onClick={() => setDraftEnabled((prev) => !prev)}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium border transition-colors ${
+                  className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-medium ${
                     draftEnabled
-                      ? 'bg-blue-600/20 border-blue-500/50 text-blue-200'
-                      : 'bg-[#0B0D11] border-white/10 text-slate-400'
+                      ? 'liquid-glass-pill-active text-white'
+                      : 'liquid-glass-pill text-slate-400'
                   }`}
                 >
                   <span
-                    className={`w-1.5 h-1.5 rounded-full ${
-                      draftEnabled ? 'bg-blue-400' : 'bg-slate-500'
-                    }`}
+                    className="w-1.5 h-1.5 rounded-full"
+                    style={{ backgroundColor: draftEnabled ? 'var(--glass-accent)' : '#71717a' }}
                   />
                   <span>{draftEnabled ? 'Active' : 'Paused'}</span>
                 </button>
@@ -242,7 +313,7 @@ export function ChatSettingsModal({
                       setDraftInstructions(preset.text);
                       setDraftEnabled(true);
                     }}
-                    className="px-2.5 py-1 rounded-md bg-[#0B0D11] hover:bg-[#171C27] border border-white/10 text-[11px] text-slate-300 hover:text-white transition-colors"
+                    className="px-3 py-1 rounded-full liquid-glass-pill text-[11px] text-slate-200 hover:text-white"
                   >
                     {preset.label}
                   </button>
@@ -251,7 +322,7 @@ export function ChatSettingsModal({
                   <button
                     type="button"
                     onClick={() => setDraftInstructions('')}
-                    className="px-2.5 py-1 rounded-md bg-[#0B0D11] hover:bg-red-500/10 border border-white/10 text-[11px] text-slate-400 hover:text-red-300 transition-colors"
+                    className="px-3 py-1 rounded-full liquid-glass-pill text-[11px] text-slate-300 hover:text-red-300"
                   >
                     Clear
                   </button>
@@ -266,7 +337,7 @@ export function ChatSettingsModal({
                   onChange={(e) => setDraftInstructions(e.target.value)}
                   aria-label="Global custom instructions and persona"
                   placeholder="e.g. Always respond like a principal architect. Prefer concise TypeScript examples, highlight security trade-offs, and avoid unnecessary filler."
-                  className="w-full px-3 py-2.5 text-xs leading-relaxed rounded-lg bg-[#0B0D11] border border-white/10 text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-blue-500 resize-y"
+                  className="w-full px-3 py-2.5 text-xs leading-relaxed rounded-2xl bg-black/30 border border-white/[0.12] text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-white/30 resize-y"
                 />
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[11px] font-mono text-slate-500 tabular-nums">
@@ -286,7 +357,7 @@ export function ChatSettingsModal({
                     <button
                       type="submit"
                       disabled={savingInstructions || (!isInstructionsDirty && !savingInstructions)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-xs font-medium text-white transition-colors"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full liquid-drop-btn disabled:opacity-40 text-xs font-medium text-white"
                     >
                       <Save className="w-3.5 h-3.5" />
                       <span>{savingInstructions ? 'Saving...' : 'Save Instructions'}</span>
@@ -298,10 +369,10 @@ export function ChatSettingsModal({
           </section>
 
           {/* Intelligence Mode */}
-          <section className="border-t border-white/10 pt-5 space-y-3">
+          <section className="border-t border-white/[0.1] pt-5 space-y-3">
             <div className="flex items-center gap-2">
-              <SlidersHorizontal className="w-4 h-4 text-blue-400" />
-              <h3 className="text-xs font-semibold text-slate-200">
+              <SlidersHorizontal className="w-4 h-4" style={{ color: 'var(--glass-accent)' }} />
+              <h3 className="text-xs font-semibold text-slate-100">
                 Intelligence & Model Routing
               </h3>
             </div>
@@ -315,10 +386,10 @@ export function ChatSettingsModal({
                     type="button"
                     aria-pressed={active}
                     onClick={() => onChangeIntelligenceMode(m.value)}
-                    className={`text-left p-3 rounded-lg border transition-colors ${
+                    className={`text-left p-3 rounded-2xl transition-all duration-300 ${
                       active
-                        ? 'bg-blue-600/20 border-blue-500/60 text-white'
-                        : 'bg-[#0B0D11] border-white/10 text-slate-300 hover:border-white/20'
+                        ? 'liquid-glass-pill-active text-white'
+                        : 'liquid-glass-pill text-slate-200'
                     }`}
                   >
                     <p className="text-xs font-semibold">{m.label}</p>
@@ -337,7 +408,7 @@ export function ChatSettingsModal({
                   value={selectedModel}
                   onChange={(e) => onChangeSelectedModel(e.target.value)}
                   aria-label="Select model"
-                  className="w-full px-3 py-2 text-xs rounded-lg bg-[#0B0D11] border border-white/10 text-slate-100 focus:outline-none focus:border-blue-500"
+                  className="w-full px-3 py-2 text-xs rounded-xl bg-[#0D1017] border border-white/[0.12] text-slate-100 focus:outline-none focus:border-white/30"
                 >
                   {MODEL_CATALOG.map((m) => (
                     <option key={m.id} value={m.id}>
@@ -362,14 +433,16 @@ export function ChatSettingsModal({
                         type="button"
                         aria-pressed={selected}
                         onClick={() => onToggleCompareModel(m.id)}
-                        className={`flex items-center justify-between gap-2 px-3 py-2 text-xs rounded-lg border transition-colors ${
+                        className={`flex items-center justify-between gap-2 px-3 py-2 text-xs rounded-full transition-all duration-300 ${
                           selected
-                            ? 'bg-blue-600/20 border-blue-500/50 text-blue-100'
-                            : 'bg-[#0B0D11] border-white/10 text-slate-400 hover:text-slate-200'
+                            ? 'liquid-glass-pill-active text-white'
+                            : 'liquid-glass-pill text-slate-300 hover:text-white'
                         }`}
                       >
                         <span className="truncate">{m.label}</span>
-                        {selected && <Check className="w-3.5 h-3.5 text-blue-400 shrink-0" />}
+                        {selected && (
+                          <Check className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--glass-accent)' }} />
+                        )}
                       </button>
                     );
                   })}
@@ -379,9 +452,9 @@ export function ChatSettingsModal({
           </section>
 
           {/* Automatic AI Web Search & Image Routing */}
-          <section className="border-t border-white/10 pt-5 space-y-2">
+          <section className="border-t border-white/[0.1] pt-5 space-y-2">
             <div className="flex items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-2 text-xs font-semibold text-slate-200">
+              <span className="inline-flex items-center gap-2 text-xs font-semibold text-slate-100">
                 <Globe className="w-4 h-4 text-emerald-400" />
                 <span>Automatic AI Web Search &amp; Image Routing</span>
               </span>
@@ -393,9 +466,9 @@ export function ChatSettingsModal({
           </section>
 
           {/* JSON Backup & Restore */}
-          <section className="border-t border-white/10 pt-5 space-y-3">
+          <section className="border-t border-white/[0.1] pt-5 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-xs font-semibold text-slate-200">
+              <h3 className="text-xs font-semibold text-slate-100">
                 JSON Backup & Restore
               </h3>
               <span className="text-[11px] font-mono text-slate-400 tabular-nums">
@@ -407,7 +480,7 @@ export function ChatSettingsModal({
               <button
                 type="button"
                 onClick={onExportFullBackup}
-                className="inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium transition-colors whitespace-nowrap"
+                className="inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-full liquid-drop-btn text-white text-xs font-medium whitespace-nowrap"
               >
                 <Download className="w-3.5 h-3.5 shrink-0" />
                 <span>Export Full Backup (JSON)</span>
@@ -416,9 +489,9 @@ export function ChatSettingsModal({
               <button
                 type="button"
                 onClick={onExportChatsOnly}
-                className="inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-lg bg-[#171C27] hover:bg-[#1E2534] border border-white/10 text-slate-200 text-xs font-medium transition-colors whitespace-nowrap"
+                className="inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-full liquid-glass-pill text-slate-100 text-xs font-medium whitespace-nowrap"
               >
-                <FileJson className="w-3.5 h-3.5 text-blue-400 shrink-0" />
+                <FileJson className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--glass-accent)' }} />
                 <span>Export Chat History</span>
               </button>
             </div>
@@ -436,7 +509,7 @@ export function ChatSettingsModal({
               type="button"
               disabled={importing}
               onClick={() => fileInputRef.current?.click()}
-              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-[#0B0D11] hover:bg-[#171C27] border border-white/10 text-slate-200 text-xs font-medium transition-colors disabled:opacity-50"
+              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-full liquid-glass-pill text-slate-100 text-xs font-medium disabled:opacity-50"
             >
               <Upload className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
               <span>{importing ? 'Restoring Backup...' : 'Import / Restore JSON Backup'}</span>
@@ -445,7 +518,7 @@ export function ChatSettingsModal({
             {statusMsg && (
               <div
                 role="status"
-                className="flex items-center gap-2 p-3 rounded-lg border border-emerald-500/30 bg-emerald-500/10 text-xs text-emerald-200"
+                className="flex items-center gap-2 p-3 rounded-2xl border border-emerald-500/30 bg-emerald-500/10 text-xs text-emerald-200"
               >
                 <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
                 <span>{statusMsg}</span>
@@ -455,7 +528,7 @@ export function ChatSettingsModal({
             {errorMsg && (
               <div
                 role="alert"
-                className="p-3 rounded-lg border border-red-500/30 bg-red-500/10 text-xs text-red-200"
+                className="p-3 rounded-2xl border border-red-500/30 bg-red-500/10 text-xs text-red-200"
               >
                 {errorMsg}
               </div>
@@ -463,19 +536,19 @@ export function ChatSettingsModal({
           </section>
 
           {/* App Install (PWA) & URL Prefix */}
-          <section className="border-t border-white/10 pt-5 space-y-3">
+          <section className="border-t border-white/[0.1] pt-5 space-y-3">
             <div className="flex items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-2 text-xs font-semibold text-slate-200">
-                <Link2 className="w-4 h-4 text-blue-400" />
+              <span className="inline-flex items-center gap-2 text-xs font-semibold text-slate-100">
+                <Link2 className="w-4 h-4" style={{ color: 'var(--glass-accent)' }} />
                 <span>PWA & URL Prefix</span>
               </span>
-              <code className="px-2 py-0.5 rounded bg-[#0B0D11] border border-white/10 text-[11px] font-mono text-slate-300">
+              <code className="px-2.5 py-0.5 rounded-full liquid-glass-pill text-[11px] font-mono text-slate-200">
                 {getClientUrlPrefix()}
               </code>
             </div>
             <p className="text-[11px] text-slate-400 leading-relaxed">
               Chats map cleanly to{' '}
-              <code className="font-mono text-slate-300">
+              <code className="font-mono text-slate-200">
                 {getClientUrlPrefix()}c/&lt;chatId&gt;
               </code>{' '}
               under the configured base prefix.

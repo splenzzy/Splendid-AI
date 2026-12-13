@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   ArrowUpRight,
+  BarChart3,
   Bookmark,
   Brain,
   Check,
@@ -28,6 +29,7 @@ import type {
   TemplateCategory,
 } from '../types';
 import { filterTemplates } from '../utils/workspaceBackup';
+import { AppLogo } from './AppLogo';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface SidebarProps {
@@ -63,6 +65,7 @@ interface SidebarProps {
   memoryCount: number;
   onOpenMemoryBank: () => void;
   onOpenChatSettings: () => void;
+  onOpenChatAnalytics: () => void;
   onOpenHealthModal: () => void;
   healthStatus: HealthStatus | null;
   user: {
@@ -122,6 +125,7 @@ export function Sidebar({
   memoryCount,
   onOpenMemoryBank,
   onOpenChatSettings,
+  onOpenChatAnalytics,
   onOpenHealthModal,
   healthStatus,
   user,
@@ -163,6 +167,11 @@ export function Sidebar({
   const configuredKeysCount = healthStatus
     ? Object.values(healthStatus.keys).filter(Boolean).length
     : null;
+
+  const totalMessageCount = useMemo(
+    () => chats.reduce((sum, c) => sum + (c.messages?.length || 0), 0),
+    [chats]
+  );
 
   useEffect(() => {
     if (!isOpen) return;
@@ -232,19 +241,22 @@ export function Sidebar({
   const sidebarBody = (
     <aside
       aria-label="Workspace navigation"
-      className="w-[284px] max-w-[calc(100vw-3rem)] lg:max-w-full h-full max-h-dvh flex flex-col min-h-0 overflow-y-auto bg-[#0F1219] border-r border-white/10 select-none"
+      className="w-[284px] max-w-[calc(100vw-3rem)] lg:max-w-full h-full max-h-dvh flex flex-col min-h-0 overflow-y-auto bg-gradient-to-b from-white/[0.05] to-white/[0.02] bg-[#080A10]/65 backdrop-blur-2xl backdrop-saturate-150 border-r border-white/[0.12] shadow-[inset_0_1px_1px_rgba(255,255,255,0.2),0_20px_50px_rgba(0,0,0,0.6)] select-none"
     >
       {/* Top Brand + New Chat + Section Tabs */}
-      <div className="shrink-0 p-3.5 space-y-2.5 border-b border-white/10">
+      <div className="shrink-0 p-3.5 space-y-2.5 border-b border-white/[0.1]">
         <div className="flex items-center justify-between gap-2">
-          <span className="text-base font-bold tracking-tight font-display text-white whitespace-nowrap shrink-0">
-            SPLENDID AI
-          </span>
+          <div className="flex items-center gap-2.5 min-w-0">
+            <AppLogo size="sm" rounded="xl" />
+            <span className="text-base font-bold tracking-tight font-display text-white whitespace-nowrap shrink-0">
+              SPLENDID AI
+            </span>
+          </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close navigation sidebar"
-            className="lg:hidden p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/5"
+            className="lg:hidden p-1.5 rounded-xl text-slate-300 hover:text-white hover:bg-white/[0.1] transition-colors"
           >
             <X className="w-4 h-4" />
           </button>
@@ -257,25 +269,29 @@ export function Sidebar({
             setSidebarTab('chats');
             onClose();
           }}
-          className="w-full flex items-center justify-center gap-2 px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium transition-colors whitespace-nowrap"
+          className="w-full flex items-center justify-center gap-2 px-3.5 py-2 rounded-2xl liquid-drop-btn text-white text-sm font-medium whitespace-nowrap overflow-hidden"
         >
-          <Plus className="w-4 h-4 shrink-0" />
-          <span>New Chat</span>
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-x-3 top-0.5 h-2.5 rounded-full bg-gradient-to-b from-white/40 to-transparent"
+          />
+          <Plus className="w-4 h-4 shrink-0 relative z-10" />
+          <span className="relative z-10">New Chat</span>
         </button>
 
         <div
           role="group"
           aria-label="Sidebar sections"
-          className="grid grid-cols-3 p-0.5 rounded-lg bg-[#171C27] border border-white/10"
+          className="grid grid-cols-3 gap-1 p-1 rounded-2xl bg-white/[0.04] border border-white/[0.1]"
         >
           <button
             type="button"
             aria-pressed={sidebarTab === 'chats'}
             onClick={() => setSidebarTab('chats')}
-            className={`px-2 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+            className={`px-2 py-1.5 text-xs font-medium rounded-xl transition-all duration-300 whitespace-nowrap ${
               sidebarTab === 'chats'
-                ? 'bg-[#0B0D11] text-white'
-                : 'text-slate-400 hover:text-slate-200'
+                ? 'liquid-glass-pill-active text-white'
+                : 'text-slate-400 hover:text-white hover:bg-white/[0.08]'
             }`}
           >
             Chats
@@ -284,10 +300,10 @@ export function Sidebar({
             type="button"
             aria-pressed={sidebarTab === 'templates'}
             onClick={() => setSidebarTab('templates')}
-            className={`px-2 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+            className={`px-2 py-1.5 text-xs font-medium rounded-xl transition-all duration-300 whitespace-nowrap ${
               sidebarTab === 'templates'
-                ? 'bg-[#0B0D11] text-white'
-                : 'text-slate-400 hover:text-slate-200'
+                ? 'liquid-glass-pill-active text-white'
+                : 'text-slate-400 hover:text-white hover:bg-white/[0.08]'
             }`}
           >
             Templates
@@ -296,10 +312,10 @@ export function Sidebar({
             type="button"
             aria-pressed={sidebarTab === 'controls'}
             onClick={() => setSidebarTab('controls')}
-            className={`px-2 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+            className={`px-2 py-1.5 text-xs font-medium rounded-xl transition-all duration-300 whitespace-nowrap ${
               sidebarTab === 'controls'
-                ? 'bg-[#0B0D11] text-white'
-                : 'text-slate-400 hover:text-slate-200'
+                ? 'liquid-glass-pill-active text-white'
+                : 'text-slate-400 hover:text-white hover:bg-white/[0.08]'
             }`}
           >
             Controls
@@ -319,7 +335,7 @@ export function Sidebar({
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Search chats..."
                 aria-label="Search recent chats"
-                className="w-full pl-8 pr-3 py-1.5 text-xs bg-[#171C27] border border-white/10 rounded-lg text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-blue-500"
+                className="w-full pl-8 pr-3 py-1.5 text-xs bg-white/[0.04] border border-white/[0.12] rounded-full text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-white/30 focus:bg-white/[0.07] transition-all"
               />
             </div>
 
@@ -345,10 +361,10 @@ export function Sidebar({
                     return (
                       <div
                         key={chat.id}
-                        className={`group flex items-center gap-1.5 rounded-lg px-2 py-1.5 transition-colors ${
+                        className={`group flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 transition-all duration-200 border ${
                           isActive
-                            ? 'bg-[#1A2130] text-white'
-                            : 'text-slate-300 hover:bg-white/5 hover:text-white'
+                            ? 'bg-white/[0.1] border-white/[0.2] border-t-white/30 text-white shadow-[inset_0_1px_1px_rgba(255,255,255,0.18)]'
+                            : 'border-transparent text-slate-300 hover:bg-white/[0.06] hover:border-white/[0.1] hover:text-white'
                         }`}
                       >
                         {isEditing ? (
@@ -466,16 +482,16 @@ export function Sidebar({
                   onChange={(e) => setTemplateQuery(e.target.value)}
                   placeholder="Filter templates..."
                   aria-label="Search prompt templates"
-                  className="w-full pl-8 pr-2.5 py-1.5 text-xs bg-[#171C27] border border-white/10 rounded-lg text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-blue-500"
+                  className="w-full pl-8 pr-2.5 py-1.5 text-xs bg-white/[0.04] border border-white/[0.12] rounded-full text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-white/30"
                 />
               </div>
               <button
                 type="button"
                 onClick={openNewTemplateForm}
                 aria-label="Create prompt template"
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#171C27] hover:bg-[#1E2534] border border-white/10 text-xs font-medium text-blue-300 transition-colors whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full liquid-glass-pill text-xs font-medium text-white whitespace-nowrap shrink-0"
               >
-                <Plus className="w-3.5 h-3.5" />
+                <Plus className="w-3.5 h-3.5" style={{ color: 'var(--glass-accent)' }} />
                 <span>Add</span>
               </button>
             </div>
@@ -489,10 +505,10 @@ export function Sidebar({
                     type="button"
                     aria-pressed={active}
                     onClick={() => setTemplateCategory(cat.value)}
-                    className={`px-2 py-1 text-[11px] font-medium rounded transition-colors whitespace-nowrap ${
+                    className={`px-2.5 py-1 text-[11px] font-medium rounded-full transition-all duration-300 whitespace-nowrap ${
                       active
-                        ? 'bg-blue-600 text-white'
-                        : 'bg-[#171C27] text-slate-400 hover:text-slate-200'
+                        ? 'liquid-glass-pill-active text-white'
+                        : 'liquid-glass-pill text-slate-300 hover:text-white'
                     }`}
                   >
                     {cat.label}
@@ -504,7 +520,7 @@ export function Sidebar({
             {showTemplateForm && (
               <form
                 onSubmit={handleSaveTemplate}
-                className="rounded-lg border border-blue-500/40 bg-[#141923] p-3 space-y-2"
+                className="rounded-2xl liquid-glass p-3 space-y-2"
               >
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-semibold text-white">
@@ -527,13 +543,13 @@ export function Sidebar({
                   onChange={(e) => setTplTitle(e.target.value)}
                   placeholder="Template title"
                   aria-label="Template title"
-                  className="w-full px-2.5 py-1.5 text-xs rounded bg-[#0B0D11] border border-white/10 text-white placeholder:text-slate-500 focus:outline-none focus:border-blue-500"
+                  className="w-full px-2.5 py-1.5 text-xs rounded-xl bg-black/30 border border-white/[0.12] text-white placeholder:text-slate-500 focus:outline-none focus:border-white/30"
                 />
                 <select
                   value={tplCategory}
                   onChange={(e) => setTplCategory(e.target.value as TemplateCategory)}
                   aria-label="Template category"
-                  className="w-full px-2.5 py-1.5 text-xs rounded bg-[#0B0D11] border border-white/10 text-slate-200 focus:outline-none focus:border-blue-500"
+                  className="w-full px-2.5 py-1.5 text-xs rounded-xl bg-[#0D1017] border border-white/[0.12] text-slate-200 focus:outline-none focus:border-white/30"
                 >
                   <option value="coding">Coding</option>
                   <option value="research">Research</option>
@@ -548,12 +564,12 @@ export function Sidebar({
                   onChange={(e) => setTplContent(e.target.value)}
                   placeholder="Write reusable prompt snippet..."
                   aria-label="Template prompt snippet"
-                  className="w-full px-2.5 py-1.5 text-xs rounded bg-[#0B0D11] border border-white/10 text-white placeholder:text-slate-500 focus:outline-none focus:border-blue-500 resize-none"
+                  className="w-full px-2.5 py-1.5 text-xs rounded-xl bg-black/30 border border-white/[0.12] text-white placeholder:text-slate-500 focus:outline-none focus:border-white/30 resize-none"
                 />
                 <button
                   type="submit"
                   disabled={!tplTitle.trim() || !tplContent.trim() || savingTpl}
-                  className="w-full py-1.5 rounded bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-xs font-medium text-white transition-colors"
+                  className="w-full py-1.5 rounded-xl liquid-drop-btn disabled:opacity-40 text-xs font-medium text-white"
                 >
                   {savingTpl ? 'Saving...' : editingTemplateId ? 'Update Template' : 'Save Template'}
                 </button>
@@ -574,7 +590,7 @@ export function Sidebar({
                 {filteredTemplates.map((tpl) => (
                   <div
                     key={tpl.id}
-                    className="rounded-lg border border-white/10 bg-[#141923] p-2.5 space-y-1.5"
+                    className="rounded-2xl liquid-glass p-3 space-y-2"
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
@@ -610,9 +626,9 @@ export function Sidebar({
                         onClose();
                       }}
                       aria-label={`Insert template '${tpl.title}'`}
-                      className="w-full inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded bg-[#1A2232] hover:bg-blue-600 text-xs font-medium text-blue-200 hover:text-white transition-colors whitespace-nowrap"
+                      className="w-full inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-full liquid-glass-pill text-xs font-medium text-white whitespace-nowrap"
                     >
-                      <ArrowUpRight className="w-3.5 h-3.5" />
+                      <ArrowUpRight className="w-3.5 h-3.5" style={{ color: 'var(--glass-accent)' }} />
                       <span>Insert into Prompt</span>
                     </button>
                   </div>
@@ -627,7 +643,7 @@ export function Sidebar({
             {/* Intelligence Mode */}
             <div className="space-y-2">
               <div className="flex items-center gap-1.5 text-xs font-medium text-slate-300">
-                <SlidersHorizontal className="w-3.5 h-3.5 text-blue-400" />
+                <SlidersHorizontal className="w-3.5 h-3.5" style={{ color: 'var(--glass-accent)' }} />
                 <span>Intelligence Mode</span>
               </div>
               <div className="grid grid-cols-2 gap-1.5">
@@ -639,10 +655,10 @@ export function Sidebar({
                       type="button"
                       aria-pressed={active}
                       onClick={() => onChangeIntelligenceMode(m.value)}
-                      className={`text-left p-2 rounded-lg border transition-colors ${
+                      className={`text-left p-2.5 rounded-2xl transition-all duration-300 ${
                         active
-                          ? 'bg-blue-600/20 border-blue-500/60 text-white'
-                          : 'bg-[#141923] border-white/10 text-slate-300 hover:border-white/20'
+                          ? 'liquid-glass-pill-active text-white'
+                          : 'liquid-glass-pill text-slate-200'
                       }`}
                     >
                       <p className="text-xs font-medium">{m.label}</p>
@@ -661,7 +677,7 @@ export function Sidebar({
                   value={selectedModel}
                   onChange={(e) => onChangeSelectedModel(e.target.value)}
                   aria-label="Sidebar model selector"
-                  className="w-full px-2.5 py-2 text-xs rounded-lg bg-[#141923] border border-white/10 text-slate-100 focus:outline-none focus:border-blue-500"
+                  className="w-full px-2.5 py-2 text-xs rounded-xl bg-[#0D1017] border border-white/[0.12] text-slate-100 focus:outline-none focus:border-white/30"
                 >
                   {MODEL_CATALOG.map((m) => (
                     <option key={m.id} value={m.id}>
@@ -678,7 +694,7 @@ export function Sidebar({
                 <span className="text-xs font-medium text-slate-300">
                   Compare Models ({compareModels.length}/3)
                 </span>
-                <div className="space-y-1">
+                <div className="space-y-1.5">
                   {MODEL_CATALOG.map((m) => {
                     const selected = compareModels.includes(m.id);
                     return (
@@ -687,14 +703,16 @@ export function Sidebar({
                         type="button"
                         aria-pressed={selected}
                         onClick={() => onToggleCompareModel(m.id)}
-                        className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs rounded-lg border transition-colors ${
+                        className={`w-full flex items-center justify-between gap-2 px-3 py-1.5 text-xs rounded-full transition-all duration-300 ${
                           selected
-                            ? 'bg-blue-600/20 border-blue-500/50 text-blue-100'
-                            : 'bg-[#141923] border-white/10 text-slate-400 hover:text-slate-200'
+                            ? 'liquid-glass-pill-active text-white'
+                            : 'liquid-glass-pill text-slate-300 hover:text-white'
                         }`}
                       >
                         <span className="truncate">{m.label}</span>
-                        {selected && <Check className="w-3.5 h-3.5 text-blue-400 shrink-0" />}
+                        {selected && (
+                          <Check className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--glass-accent)' }} />
+                        )}
                       </button>
                     );
                   })}
@@ -706,7 +724,7 @@ export function Sidebar({
             <div className="space-y-2">
               <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-300">
                 <span className="inline-flex items-center gap-1.5">
-                  <Sparkles className="w-3.5 h-3.5 text-blue-400" />
+                  <Sparkles className="w-3.5 h-3.5" style={{ color: 'var(--glass-accent)' }} />
                   <span>Custom Instructions</span>
                 </span>
                 <span className="text-[11px] text-slate-400">
@@ -718,7 +736,7 @@ export function Sidebar({
                 </span>
               </div>
               {customInstructions.content && (
-                <p className="px-2.5 py-2 rounded-lg bg-[#141923] border border-white/10 text-[11px] text-slate-300 line-clamp-2 leading-relaxed">
+                <p className="px-2.5 py-2 rounded-xl bg-white/[0.04] border border-white/[0.1] text-[11px] text-slate-300 line-clamp-2 leading-relaxed">
                   {customInstructions.content}
                 </p>
               )}
@@ -728,7 +746,7 @@ export function Sidebar({
                   onOpenChatSettings();
                   onClose();
                 }}
-                className="w-full py-2 px-3 rounded-lg bg-[#171C27] hover:bg-[#1E2534] border border-white/10 text-xs font-medium text-slate-200 transition-colors"
+                className="w-full py-2 px-3 rounded-full liquid-glass-pill text-xs font-medium text-slate-100"
               >
                 {customInstructions.content
                   ? 'Edit Custom Instructions'
@@ -745,7 +763,7 @@ export function Sidebar({
       </div>
 
       {/* Bottom Workspace Utilities & Account */}
-      <div className="shrink-0 p-3 border-t border-white/10 space-y-1 bg-[#0D1017]">
+      <div className="shrink-0 p-3 border-t border-white/[0.1] space-y-1 bg-white/[0.02]">
         <button
           type="button"
           onClick={() => {
@@ -778,6 +796,23 @@ export function Sidebar({
         <button
           type="button"
           onClick={() => {
+            onOpenChatAnalytics();
+            onClose();
+          }}
+          className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-xs font-medium text-slate-200 hover:text-white hover:bg-white/5 transition-colors"
+        >
+          <span className="flex items-center gap-2">
+            <BarChart3 className="w-4 h-4 text-cyan-400" />
+            <span>Chat Analytics & Latency</span>
+          </span>
+          <span className="font-mono tabular-nums text-slate-400">
+            {totalMessageCount}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
             onOpenHealthModal();
             onClose();
           }}
@@ -796,7 +831,7 @@ export function Sidebar({
 
         <PWAInstallButton variant="sidebar" />
 
-        <div className="pt-2 mt-1 border-t border-white/10">
+        <div className="pt-2 mt-1 border-t border-white/[0.1]">
           {user ? (
             <div className="flex items-center justify-between gap-2 px-2 py-1">
               <div className="flex items-center gap-2.5 min-w-0">
@@ -805,10 +840,10 @@ export function Sidebar({
                     src={user.photoURL}
                     alt={user.displayName || 'User avatar'}
                     referrerPolicy="no-referrer"
-                    className="w-7 h-7 rounded-full border border-white/10 shrink-0"
+                    className="w-7 h-7 rounded-full border border-white/20 shrink-0"
                   />
                 ) : (
-                  <div className="w-7 h-7 rounded-full bg-blue-600/30 border border-blue-500/30 flex items-center justify-center text-xs font-semibold text-blue-200 shrink-0">
+                  <div className="w-7 h-7 rounded-full liquid-sparkle-emblem flex items-center justify-center text-xs font-semibold text-white shrink-0">
                     {(user.displayName || user.email || 'U')[0].toUpperCase()}
                   </div>
                 )}
@@ -825,7 +860,7 @@ export function Sidebar({
                 type="button"
                 onClick={onSignOut}
                 aria-label="Sign out"
-                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/5 shrink-0"
+                className="p-1.5 rounded-xl text-slate-400 hover:text-white hover:bg-white/[0.1] shrink-0 transition-colors"
               >
                 <LogOut className="w-4 h-4" />
               </button>
@@ -839,9 +874,9 @@ export function Sidebar({
               <button
                 type="button"
                 onClick={onGoogleSignIn}
-                className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-lg bg-[#171C27] hover:bg-[#1E2534] border border-white/10 text-xs font-medium text-slate-100 transition-colors whitespace-nowrap"
+                className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-full liquid-glass-pill text-xs font-medium text-slate-100 whitespace-nowrap"
               >
-                <LogIn className="w-3.5 h-3.5 text-blue-400" />
+                <LogIn className="w-3.5 h-3.5" style={{ color: 'var(--glass-accent)' }} />
                 <span>
                   {firebaseReady ? 'Sign in with Google' : 'Connect Google Auth'}
                 </span>

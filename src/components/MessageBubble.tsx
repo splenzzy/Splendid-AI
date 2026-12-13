@@ -14,7 +14,6 @@ import {
   Image as ImageIcon,
   Pencil,
   RotateCcw,
-  Sparkles,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -23,6 +22,7 @@ import { buildFollowUpSuggestions } from '../../api/_lib/routing.js';
 import type { ChatMessage } from '../types';
 import { extractArtifactFromMarkdown, type CodeArtifact } from '../utils/artifacts';
 import { getNextStreamIndex } from '../utils/streamText';
+import { AppLogo } from './AppLogo';
 import { MarkdownRenderer } from './MarkdownRenderer';
 
 const MESSAGE_TRANSITION = {
@@ -220,7 +220,7 @@ export function MessageBubble({
         <div
           className={`${
             isEditing ? 'w-full max-w-2xl' : 'max-w-2xl'
-          } rounded-2xl bg-white/[0.07] backdrop-blur-md border border-white/10 px-4 py-2.5 space-y-2.5 shadow-sm`}
+          } rounded-2xl liquid-glass px-4 py-2.5 space-y-2.5`}
         >
           {message.attachments && message.attachments.length > 0 && (
             <div className="flex flex-wrap gap-2">
@@ -231,14 +231,14 @@ export function MessageBubble({
                     src={att.dataUrl}
                     alt={att.name}
                     referrerPolicy="no-referrer"
-                    className="h-24 w-24 object-cover rounded-xl border border-white/10"
+                    className="h-24 w-24 object-cover rounded-xl border border-white/15"
                   />
                 ) : (
                   <div
                     key={att.id}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-black/30 border border-white/10 text-xs text-zinc-300"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full liquid-glass-pill text-xs text-zinc-200"
                   >
-                    <FileText className="w-3.5 h-3.5 text-blue-400 shrink-0" />
+                    <FileText className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--glass-accent)' }} />
                     <span className="truncate max-w-[180px]">{att.name}</span>
                   </div>
                 )
@@ -263,7 +263,7 @@ export function MessageBubble({
                 aria-label="Edit prompt text"
                 rows={3}
                 autoFocus
-                className="w-full rounded-xl bg-black/40 border border-white/15 px-3 py-2 text-[15px] leading-relaxed text-zinc-100 focus:outline-none focus:border-blue-500/60 resize-y"
+                className="w-full rounded-xl bg-black/40 border border-white/15 px-3 py-2 text-[15px] leading-relaxed text-zinc-100 focus:outline-none focus:border-white/35 resize-y"
               />
               <div className="flex items-center justify-end gap-2">
                 <button
@@ -272,7 +272,7 @@ export function MessageBubble({
                     setIsEditing(false);
                     setEditDraft(message.content || '');
                   }}
-                  className="px-3 py-1.5 rounded-lg text-xs font-medium text-zinc-300 hover:text-white hover:bg-white/[0.08] transition-colors"
+                  className="px-3 py-1.5 rounded-full text-xs font-medium text-zinc-300 hover:text-white hover:bg-white/[0.1] transition-colors"
                 >
                   Cancel
                 </button>
@@ -280,7 +280,7 @@ export function MessageBubble({
                   type="button"
                   disabled={!editDraft.trim() || disableActions}
                   onClick={handleSaveEdit}
-                  className="px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-xs font-medium text-white transition-colors"
+                  className="px-3.5 py-1.5 rounded-full liquid-drop-btn disabled:opacity-40 text-xs font-medium text-white"
                 >
                   Save & Resend
                 </button>
@@ -326,15 +326,9 @@ export function MessageBubble({
       transition={MESSAGE_TRANSITION}
       className="group w-full flex items-start gap-3.5"
     >
-      {/* Glowing AI Avatar Icon on Left */}
+      {/* Exact Application Logo Avatar on Left */}
       <div className="relative mt-0.5 shrink-0 hidden sm:block">
-        <span
-          aria-hidden="true"
-          className="absolute inset-0 rounded-full bg-gradient-to-tr from-blue-500/40 via-indigo-400/40 to-cyan-400/40 blur-sm"
-        />
-        <div className="relative w-7 h-7 rounded-full bg-gradient-to-tr from-blue-600/90 via-indigo-500/90 to-cyan-400/90 flex items-center justify-center border border-white/20 shadow-[0_0_14px_rgba(59,130,246,0.3)]">
-          <Sparkles className="w-3.5 h-3.5 text-white" />
-        </div>
+        <AppLogo size="sm" rounded="full" />
       </div>
 
       {/* Borderless Canvas Content */}
@@ -343,7 +337,7 @@ export function MessageBubble({
         {message.citations && message.citations.length > 0 && (
           <div className="space-y-1.5">
             <div className="flex items-center gap-1.5 text-xs text-zinc-400">
-              <Globe className="w-3.5 h-3.5 text-blue-400" />
+              <Globe className="w-3.5 h-3.5" style={{ color: 'var(--glass-accent)' }} />
               <span>Sources</span>
             </div>
             <div className="flex flex-wrap gap-1.5">
@@ -353,13 +347,16 @@ export function MessageBubble({
                   href={cit.url}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-xs text-zinc-300 hover:text-white transition-colors max-w-[260px]"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full liquid-glass-pill text-xs text-zinc-200 hover:text-white max-w-[260px]"
                 >
-                  <span className="font-mono text-[11px] text-blue-400 tabular-nums shrink-0">
+                  <span
+                    className="font-mono text-[11px] tabular-nums shrink-0"
+                    style={{ color: 'var(--glass-accent-soft)' }}
+                  >
                     {idx + 1}
                   </span>
                   <span className="truncate">{cit.title || getHostname(cit.url)}</span>
-                  <ExternalLink className="w-3 h-3 text-zinc-500 shrink-0" />
+                  <ExternalLink className="w-3 h-3 text-zinc-400 shrink-0" />
                 </a>
               ))}
             </div>
@@ -368,16 +365,16 @@ export function MessageBubble({
 
         {/* Error State */}
         {message.error ? (
-          <div className="rounded-2xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-200">
+          <div className="rounded-2xl border border-red-500/35 bg-red-500/10 backdrop-blur-xl px-4 py-3 text-sm text-red-200">
             {message.error}
           </div>
         ) : message.imageUrl ? (
           /* Generated Image Inline Preview + 1-Click Download */
-          <div className="max-w-lg rounded-2xl border border-white/10 bg-zinc-900/70 backdrop-blur-md overflow-hidden shadow-xl">
+          <div className="max-w-lg rounded-2xl liquid-glass overflow-hidden">
             <div className="relative bg-black/50 min-h-[240px] flex items-center justify-center">
               {imgStatus === 'loading' && (
                 <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-xs text-zinc-400 bg-black/40">
-                  <ImageIcon className="w-6 h-6 text-blue-400 animate-pulse" />
+                  <ImageIcon className="w-6 h-6 animate-pulse" style={{ color: 'var(--glass-accent)' }} />
                   <span>Generating image via Pollinations.ai...</span>
                 </div>
               )}
@@ -399,13 +396,13 @@ export function MessageBubble({
                 />
               )}
             </div>
-            <div className="flex items-center justify-between gap-3 px-4 py-3 border-t border-white/10">
+            <div className="flex items-center justify-between gap-3 px-4 py-3 border-t border-white/[0.12] bg-white/[0.02]">
               <p className="text-xs text-zinc-300 truncate">{message.imagePrompt}</p>
               <button
                 type="button"
                 onClick={handleDownloadImage}
                 disabled={downloading}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-full bg-white text-zinc-950 hover:bg-zinc-200 transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-full liquid-drop-btn text-white whitespace-nowrap shrink-0 disabled:opacity-50"
               >
                 <Download className="w-3.5 h-3.5" />
                 <span>{downloading ? 'Saving...' : 'Download'}</span>
@@ -424,9 +421,9 @@ export function MessageBubble({
             {message.compareResults!.map((col) => (
               <div
                 key={col.modelId}
-                className="min-w-0 flex flex-col rounded-2xl border border-white/10 bg-white/[0.03] backdrop-blur-md overflow-hidden"
+                className="min-w-0 flex flex-col rounded-2xl liquid-glass overflow-hidden"
               >
-                <div className="flex items-center justify-between gap-2 px-4 py-2.5 border-b border-white/10 bg-white/[0.03]">
+                <div className="flex items-center justify-between gap-2 px-4 py-2.5 border-b border-white/[0.12] bg-white/[0.03]">
                   <span className="text-xs font-semibold text-white truncate">
                     {col.modelLabel}
                   </span>
@@ -463,7 +460,8 @@ export function MessageBubble({
             {activelyStreaming && (
               <span
                 aria-hidden="true"
-                className="inline-block w-1.5 h-4 align-middle bg-blue-400 rounded-[1px] ml-1 animate-pulse"
+                className="inline-block w-1.5 h-4 align-middle rounded-[1px] ml-1 animate-pulse"
+                style={{ backgroundColor: 'var(--glass-accent)' }}
               />
             )}
 
@@ -474,12 +472,12 @@ export function MessageBubble({
                   type="button"
                   aria-expanded={councilOpen}
                   onClick={() => setCouncilOpen((prev) => !prev)}
-                  className="inline-flex items-center gap-2 text-xs font-medium text-blue-400 hover:text-blue-300 transition-colors"
+                  className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full liquid-glass-pill text-xs font-medium text-zinc-100"
                 >
                   {councilOpen ? (
-                    <ChevronUp className="w-4 h-4" />
+                    <ChevronUp className="w-4 h-4" style={{ color: 'var(--glass-accent)' }} />
                   ) : (
-                    <ChevronDown className="w-4 h-4" />
+                    <ChevronDown className="w-4 h-4" style={{ color: 'var(--glass-accent)' }} />
                   )}
                   <span>
                     Inspect Individual Council Drafts ({message.councilDrafts.length})
@@ -491,10 +489,10 @@ export function MessageBubble({
                     {message.councilDrafts.map((draft) => (
                       <div
                         key={draft.modelId}
-                        className="rounded-xl border border-white/10 bg-white/[0.03] p-3.5 space-y-2"
+                        className="rounded-2xl liquid-glass p-3.5 space-y-2"
                       >
                         <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-semibold text-zinc-200 truncate">
+                          <span className="text-xs font-semibold text-zinc-100 truncate">
                             {draft.modelLabel}
                           </span>
                           <span className="text-[11px] font-mono text-zinc-400 tabular-nums shrink-0">
@@ -520,11 +518,14 @@ export function MessageBubble({
                 <button
                   type="button"
                   onClick={() => onOpenArtifact(detectedArtifact)}
-                  className="w-full sm:w-auto min-w-0 sm:min-w-[280px] text-left rounded-2xl border border-white/10 hover:border-blue-500/40 bg-white/[0.04] hover:bg-white/[0.08] px-4 py-3 transition-all flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 sm:gap-4 shadow-sm"
+                  className="w-full sm:w-auto min-w-0 sm:min-w-[280px] text-left rounded-2xl liquid-glass-pill px-4 py-3 flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 sm:gap-4"
                 >
                   <div className="flex items-center gap-3 min-w-0">
-                    <div className="w-8 h-8 rounded-lg bg-blue-500/15 border border-blue-500/30 flex items-center justify-center shrink-0">
-                      <Code2 className="w-4 h-4 text-blue-400" />
+                    <div
+                      className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0 border border-white/20"
+                      style={{ backgroundColor: 'var(--glass-accent-tint)' }}
+                    >
+                      <Code2 className="w-4 h-4" style={{ color: 'var(--glass-accent)' }} />
                     </div>
                     <div className="min-w-0">
                       <p className="text-xs font-semibold text-white truncate">
@@ -537,7 +538,7 @@ export function MessageBubble({
                       </p>
                     </div>
                   </div>
-                  <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 text-xs font-medium text-white whitespace-nowrap shrink-0">
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full liquid-drop-btn text-xs font-medium text-white whitespace-nowrap shrink-0">
                     <Eye className="w-3.5 h-3.5" />
                     <span>Open Live Preview</span>
                   </span>
@@ -550,8 +551,8 @@ export function MessageBubble({
         {/* Sleek Model Pill Tag + Compact Actions Underneath */}
         <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/[0.05] border border-white/10 text-[11px] text-zinc-400">
-              <span className="text-zinc-300 font-medium">
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full liquid-glass-pill text-[11px] text-zinc-400">
+              <span className="text-zinc-200 font-medium">
                 {message.modelLabel || 'SPLENDID AI'}
               </span>
               {typeof message.latencyMs === 'number' && message.latencyMs > 0 && (
@@ -563,7 +564,7 @@ export function MessageBubble({
               {message.searchProvider && (
                 <>
                   <span aria-hidden="true">•</span>
-                  <span className="text-blue-400">
+                  <span style={{ color: 'var(--glass-accent-soft)' }}>
                     {message.searchProvider === 'tavily'
                       ? 'Tavily Search'
                       : message.searchProvider === 'gemini_grounding'
@@ -580,7 +581,7 @@ export function MessageBubble({
               type="button"
               onClick={handleCopyMessage}
               aria-label={copied ? 'Copied response' : 'Copy response'}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.1] transition-colors whitespace-nowrap shrink-0"
             >
               {copied ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
               <span>{copied ? 'Copied' : 'Copy'}</span>
@@ -591,12 +592,12 @@ export function MessageBubble({
                 type="button"
                 onClick={() => onToggleSpeak(message.id, speakableText)}
                 aria-label={isSpeaking ? 'Stop read aloud' : 'Read response aloud'}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] transition-colors whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.1] transition-colors whitespace-nowrap shrink-0"
               >
                 {isSpeaking ? (
                   <>
-                    <VolumeX className="w-3 h-3 text-blue-400" />
-                    <span className="text-blue-400">Stop</span>
+                    <VolumeX className="w-3 h-3" style={{ color: 'var(--glass-accent)' }} />
+                    <span style={{ color: 'var(--glass-accent-soft)' }}>Stop</span>
                   </>
                 ) : (
                   <>
@@ -613,7 +614,7 @@ export function MessageBubble({
                 disabled={disableActions}
                 onClick={() => onRegenerate(message.id)}
                 aria-label="Regenerate response"
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] transition-colors whitespace-nowrap shrink-0 disabled:opacity-40"
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.1] transition-colors whitespace-nowrap shrink-0 disabled:opacity-40"
               >
                 <RotateCcw className="w-3 h-3" />
                 <span>Regenerate</span>
@@ -638,10 +639,10 @@ export function MessageBubble({
                   type="button"
                   disabled={disableActions}
                   onClick={() => onSelectFollowUp(chip)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 hover:border-blue-400/40 text-xs text-zinc-300 hover:text-white transition-all text-left disabled:opacity-40"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full liquid-glass-pill text-xs text-zinc-200 hover:text-white text-left disabled:opacity-40"
                 >
                   <span>{chip}</span>
-                  <ArrowRight className="w-3 h-3 text-zinc-500 shrink-0" />
+                  <ArrowRight className="w-3 h-3 text-zinc-400 shrink-0" />
                 </button>
               ))}
             </div>

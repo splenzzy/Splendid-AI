@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Brain, Code2, Globe, Image as ImageIcon, Layers, Sparkles } from 'lucide-react';
+import { Brain, Code2, Globe, Image as ImageIcon, Layers } from 'lucide-react';
 import { MotionConfig } from 'motion/react';
 import {
   buildFollowUpSuggestions,
@@ -7,7 +7,9 @@ import {
   detectPromptIntent,
   MODEL_CATALOG,
 } from '../api/_lib/routing.js';
+import { AppLogo } from './components/AppLogo';
 import { ArtifactDrawer } from './components/ArtifactDrawer';
+import { ChatAnalyticsModal } from './components/ChatAnalyticsModal';
 import { ChatSettingsModal } from './components/ChatSettingsModal';
 import { Composer } from './components/Composer';
 import { Header } from './components/Header';
@@ -47,6 +49,7 @@ import type {
   ChatMessage,
   ChatThread,
   CustomInstructionsSettings,
+  GlassAccentId,
   HealthStatus,
   IntelligenceMode,
   MemoryCategory,
@@ -56,6 +59,11 @@ import type {
   TemplateCategory,
 } from './types';
 import type { CodeArtifact } from './utils/artifacts';
+import {
+  getAccentCssVars,
+  loadSavedGlassAccent,
+  saveGlassAccent,
+} from './utils/themeAccent';
 import {
   buildBackupPayload,
   downloadJsonFile,
@@ -143,10 +151,17 @@ export default function App() {
   });
 
   const [intelligenceMode, setIntelligenceMode] = useState<IntelligenceMode>('auto');
+  const [glassAccent, setGlassAccent] = useState<GlassAccentId>(() => loadSavedGlassAccent());
   const [persona, setPersona] = useState<PersonaPresetId>(() => {
     try {
       const saved = localStorage.getItem('splendid_ai_persona_v1');
-      if (saved === 'general' || saved === 'architect' || saved === 'image_pro' || saved === 'researcher') {
+      if (
+        saved === 'general' ||
+        saved === 'architect' ||
+        saved === 'image_generation' ||
+        saved === 'image_pro' ||
+        saved === 'researcher'
+      ) {
         return saved;
       }
     } catch {
@@ -161,10 +176,12 @@ export default function App() {
   ]);
 
   const [isSending, setIsSending] = useState(false);
+  const [hasComposerDraft, setHasComposerDraft] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [desktopSidebarOpen, setDesktopSidebarOpen] = useState(true);
   const [memoryDrawerOpen, setMemoryDrawerOpen] = useState(false);
   const [chatSettingsOpen, setChatSettingsOpen] = useState(false);
+  const [chatAnalyticsOpen, setChatAnalyticsOpen] = useState(false);
   const [healthModalOpen, setHealthModalOpen] = useState(false);
   const [activeArtifact, setActiveArtifact] = useState<CodeArtifact | null>(null);
   const [draftInsert, setDraftInsert] = useState<{ text: string; nonce: number } | null>(null);
@@ -177,10 +194,34 @@ export default function App() {
   const [streamingMessageId, setStreamingMessageId] = useState<string | null>(null);
   const [thinkingSteps, setThinkingSteps] = useState<string[]>([]);
   const [memoryToast, setMemoryToast] = useState<string | null>(null);
+  const [showJumpToLatest, setShowJumpToLatest] = useState(false);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const scrollContainerRef = useRef<HTMLElement>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
   const preResearcherModeRef = useRef<IntelligenceMode | null>(null);
+
+  const handleMainScroll = () => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const isNearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 140;
+    if (isNearBottom) {
+      setShowJumpToLatest(false);
+    } else if (isSending || streamingMessageId) {
+      setShowJumpToLatest(true);
+    }
+  };
+
+  const accentCssVars = useMemo(() => getAccentCssVars(glassAccent), [glassAccent]);
+
+  useEffect(() => {
+    saveGlassAccent(glassAccent);
+    if (typeof document !== 'undefined') {
+      for (const [key, value] of Object.entries(accentCssVars)) {
+        document.documentElement.style.setProperty(key, value);
+      }
+    }
+  }, [glassAccent, accentCssVars]);
 
   useEffect(() => {
     try {
@@ -277,10 +318,7 @@ export default function App() {
     [chats, activeChatId]
   );
 
-  // Scroll to bottom when messages change or thinking starts
-  useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [activeChat?.messages.length, isSending, streamingMessageId]);
+
 
   // Sync active chat ID to browser URL path prefix (<prefix>c/<chatId>)
   useEffect(() => {
@@ -711,6 +749,14 @@ export default function App() {
       attachments: attachments.length > 0 ? attachments : undefined,
     };
 
+    setTimeout(() => {
+      scrollContainerRef.current?.scrollTo({
+        top: scrollContainerRef.current.scrollHeight,
+        behavior: 'smooth',
+      });
+      setShowJumpToLatest(false);
+    }, 40);
+
     let targetChatId = activeChat?.id || null;
     const isFirstMessage = !activeChat || activeChat.messages.length === 0;
     const initialTitle = deriveChatTitle(prompt || attachments[0]?.name || 'New Chat');
@@ -988,21 +1034,43 @@ export default function App() {
 
   return (
     <MotionConfig reducedMotion="user">
-      <div className="h-dvh w-full overflow-hidden flex bg-[#06070A] text-zinc-100 relative">
-        {/* Ambient Refractive Background Orbs with Mouse Parallax */}
-        <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden z-0">
+      <div
+        data-glass-accent={glassAccent}
+        style={accentCssVars as React.CSSProperties}
+        className="h-dvh w-full overflow-hidden flex bg-[#06070A] text-zinc-100 relative"
+      >
+        {/* Fixed Ambient Refractive Background Orbs with Mouse Parallax */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none fixed inset-0 overflow-hidden z-0"
+        >
           <div
-            className="ambient-orb-1 absolute -top-40 -left-40 w-[550px] h-[550px] rounded-full bg-indigo-600/[0.13] blur-[120px] transition-transform duration-700 ease-out"
+            className="absolute -top-44 -left-40 w-[560px] h-[560px] transition-transform duration-700 ease-out"
             style={{ transform: `translate3d(${mousePos.x * 0.8}px, ${mousePos.y * 0.8}px, 0)` }}
-          />
+          >
+            <div
+              className="ambient-orb-1 w-full h-full rounded-full blur-[120px]"
+              style={{ backgroundColor: 'var(--glass-orb-1)' }}
+            />
+          </div>
           <div
-            className="ambient-orb-2 absolute top-1/3 -right-32 w-[500px] h-[500px] rounded-full bg-cyan-500/[0.12] blur-[120px] transition-transform duration-700 ease-out"
+            className="absolute top-1/3 -right-32 w-[520px] h-[520px] transition-transform duration-700 ease-out"
             style={{ transform: `translate3d(${-mousePos.x * 1.1}px, ${-mousePos.y * 1.1}px, 0)` }}
-          />
+          >
+            <div
+              className="ambient-orb-2 w-full h-full rounded-full blur-[120px]"
+              style={{ backgroundColor: 'var(--glass-orb-2)' }}
+            />
+          </div>
           <div
-            className="ambient-orb-3 absolute -bottom-32 left-1/4 w-[600px] h-[600px] rounded-full bg-violet-600/[0.11] blur-[140px] transition-transform duration-700 ease-out"
+            className="absolute -bottom-36 left-1/4 w-[620px] h-[620px] transition-transform duration-700 ease-out"
             style={{ transform: `translate3d(${mousePos.x * 0.6}px, ${-mousePos.y * 0.9}px, 0)` }}
-          />
+          >
+            <div
+              className="ambient-orb-3 w-full h-full rounded-full blur-[140px]"
+              style={{ backgroundColor: 'var(--glass-orb-3)' }}
+            />
+          </div>
         </div>
 
       <Sidebar
@@ -1034,6 +1102,7 @@ export default function App() {
         memoryCount={memories.length}
         onOpenMemoryBank={() => setMemoryDrawerOpen(true)}
         onOpenChatSettings={() => setChatSettingsOpen(true)}
+        onOpenChatAnalytics={() => setChatAnalyticsOpen(true)}
         onOpenHealthModal={() => {
           setHealthModalOpen(true);
           fetchHealth();
@@ -1046,7 +1115,7 @@ export default function App() {
         authMessage={authMessage}
       />
 
-      <div className="relative flex-1 min-w-0 min-h-0 flex flex-col bg-[#09090B] bg-[radial-gradient(ellipse_80%_45%_at_50%_-10%,rgba(59,130,246,0.11),transparent)]">
+      <div className="relative z-10 flex-1 min-w-0 min-h-0 flex flex-col bg-transparent">
         <Header
           chatTitle={activeChat?.title || 'SPLENDID AI'}
           intelligenceMode={intelligenceMode}
@@ -1057,6 +1126,7 @@ export default function App() {
           onToggleDesktopSidebar={() => setDesktopSidebarOpen((prev) => !prev)}
           onOpenMobileSidebar={() => setSidebarOpen(true)}
           onOpenChatSettings={() => setChatSettingsOpen(true)}
+          onOpenChatAnalytics={() => setChatAnalyticsOpen(true)}
         />
 
         {/* Subtle Memory Saved Toast */}
@@ -1064,27 +1134,42 @@ export default function App() {
           <div
             role="status"
             aria-live="polite"
-            className="pointer-events-none fixed top-14 right-4 sm:right-6 z-30 flex items-center gap-2 px-3.5 py-2 rounded-full bg-zinc-900/90 backdrop-blur-md border border-blue-500/40 text-xs font-medium text-blue-200 shadow-lg"
+            className="pointer-events-none fixed top-14 right-4 sm:right-6 z-30 flex items-center gap-2 px-3.5 py-2 rounded-full liquid-glass-pill text-xs font-medium text-zinc-100"
           >
-            <Brain className="w-3.5 h-3.5 text-blue-400" />
+            <Brain className="w-3.5 h-3.5" style={{ color: 'var(--glass-accent)' }} />
             <span>{memoryToast}</span>
           </div>
         )}
 
         {/* Main Chat Scroll Area */}
-        <main className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 sm:px-6 lg:px-8 py-6">
+        <main
+          ref={scrollContainerRef as React.RefObject<HTMLDivElement>}
+          onScroll={handleMainScroll}
+          className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 sm:px-6 lg:px-8 py-6 relative"
+        >
+          {showJumpToLatest && (
+            <button
+              type="button"
+              onClick={() => {
+                scrollContainerRef.current?.scrollTo({
+                  top: scrollContainerRef.current.scrollHeight,
+                  behavior: 'smooth',
+                });
+                setShowJumpToLatest(false);
+              }}
+              className="fixed bottom-28 right-6 sm:right-10 z-30 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full liquid-glass-pill text-xs font-medium text-zinc-100 animate-bounce"
+            >
+              <span>↓ Jump to latest</span>
+            </button>
+          )}
           {!activeChat || activeChat.messages.length === 0 ? (
             <div className="min-h-full max-w-2xl mx-auto flex flex-col justify-center items-center text-center py-6 space-y-8">
               <div className="space-y-4 flex flex-col items-center">
-                <div className="relative">
-                  <span
-                    aria-hidden="true"
-                    className="absolute inset-0 rounded-2xl bg-gradient-to-tr from-blue-500/40 via-indigo-400/40 to-cyan-400/40 blur-lg"
-                  />
-                  <div className="relative w-12 h-12 rounded-2xl bg-gradient-to-tr from-blue-600 via-indigo-500 to-cyan-400 flex items-center justify-center border border-white/20 shadow-xl">
-                    <Sparkles className="w-5 h-5 text-white" />
-                  </div>
-                </div>
+                <AppLogo
+                  size="hero"
+                  rounded="2xl"
+                  animateLook={!isSending && !hasComposerDraft && (!activeChat || activeChat.messages.length === 0)}
+                />
                 <h2 className="text-3xl sm:text-4xl font-semibold tracking-tight font-display text-white text-balance">
                   What can we build or research today?
                 </h2>
@@ -1093,7 +1178,7 @@ export default function App() {
                 </p>
               </div>
 
-              <div className="w-full grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-left">
+              <div className="w-full grid grid-cols-1 sm:grid-cols-2 gap-3 text-left">
                 {STARTER_PROMPTS.map((item) => {
                   const Icon = item.icon;
                   return (
@@ -1106,10 +1191,13 @@ export default function App() {
                           attachments: [],
                         })
                       }
-                      className="group rounded-2xl bg-white/[0.04] hover:bg-white/[0.08] backdrop-blur-md border border-white/10 hover:border-white/20 px-4 py-3.5 transition-all space-y-1.5"
+                      className="group rounded-2xl liquid-glass-pill px-4 py-3.5 space-y-1.5 text-left"
                     >
-                      <div className="flex items-center gap-2 text-xs font-semibold text-zinc-200 group-hover:text-white">
-                        <Icon className="w-4 h-4 text-blue-400 shrink-0" />
+                      <div className="flex items-center gap-2 text-xs font-semibold text-zinc-100 group-hover:text-white">
+                        <Icon
+                          className="w-4 h-4 shrink-0 transition-transform duration-300 group-hover:scale-110"
+                          style={{ color: 'var(--glass-accent)' }}
+                        />
                         <span>{item.title}</span>
                       </div>
                       <p className="text-xs text-zinc-400 line-clamp-2 leading-relaxed">
@@ -1169,6 +1257,7 @@ export default function App() {
           )}
           onOpenChatSettings={() => setChatSettingsOpen(true)}
           draftInsert={draftInsert}
+          onDraftChange={setHasComposerDraft}
         />
       </div>
 
@@ -1202,6 +1291,8 @@ export default function App() {
         onToggleCompareModel={handleToggleCompareModel}
         customInstructions={customInstructions}
         onSaveCustomInstructions={handleSaveCustomInstructions}
+        glassAccent={glassAccent}
+        onChangeGlassAccent={setGlassAccent}
         onExportFullBackup={handleExportFullBackup}
         onExportChatsOnly={handleExportChatsOnly}
         onImportBackupFile={handleImportBackupFile}
@@ -1214,6 +1305,13 @@ export default function App() {
         loading={healthLoading}
         error={healthError}
         onRefresh={fetchHealth}
+      />
+
+      <ChatAnalyticsModal
+        isOpen={chatAnalyticsOpen}
+        onClose={() => setChatAnalyticsOpen(false)}
+        chats={chats}
+        activeChatId={activeChatId}
       />
       </div>
     </MotionConfig>

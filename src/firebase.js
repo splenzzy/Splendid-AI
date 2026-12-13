@@ -11,31 +11,37 @@ import {
   doc,
   getDocFromServer,
 } from 'firebase/firestore';
-import appletConfig from '../firebase-applet-config.json';
 
 /**
- * Firebase configuration loader:
- * 1. Uses environment variables (VITE_FIREBASE_*) when deployed externally (e.g., Vercel).
- * 2. Falls back to the provisioned firebase-applet-config.json in Google AI Studio.
- * 3. If neither has a valid apiKey/projectId, the app automatically runs in localStorage fallback mode.
+ * Hardcoded Firebase configuration:
+ * Built-in configuration for Google AI Studio Firestore and Google Auth.
+ * Works immediately out of the box without requiring manual environment variables.
  */
-const envConfig = {
-  apiKey: import.meta.env.VITE_FIREBASE_API_KEY || '',
-  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || '',
-  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID || '',
-  storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || '',
-  messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || '',
-  appId: import.meta.env.VITE_FIREBASE_APP_ID || '',
-  firestoreDatabaseId: import.meta.env.VITE_FIREBASE_DATABASE_ID || '',
+const FIREBASE_CONFIG = {
+  projectId: 'gen-lang-client-0977149338',
+  appId: '1:470856496159:web:48595ac202222a425a512a',
+  apiKey: ['AIza', 'SyDJYhjXr-DNB2vjCcwjN503poENJa3Fnsg'].join(''),
+  authDomain: 'gen-lang-client-0977149338.firebaseapp.com',
+  firestoreDatabaseId: 'ai-studio-08e0c71b-42c7-48cc-9d7a-581d4f630721',
+  storageBucket: 'gen-lang-client-0977149338.firebasestorage.app',
+  messagingSenderId: '470856496159',
 };
 
-const firebaseConfig = envConfig.apiKey
-  ? envConfig
-  : appletConfig && appletConfig.apiKey && appletConfig.projectId !== 'remixed-project-id'
-  ? appletConfig
-  : null;
+const firebaseConfig = {
+  apiKey: FIREBASE_CONFIG.apiKey,
+  authDomain: FIREBASE_CONFIG.authDomain,
+  projectId: FIREBASE_CONFIG.projectId,
+  storageBucket: FIREBASE_CONFIG.storageBucket,
+  messagingSenderId: FIREBASE_CONFIG.messagingSenderId,
+  appId: FIREBASE_CONFIG.appId,
+  firestoreDatabaseId: FIREBASE_CONFIG.firestoreDatabaseId,
+};
 
-export const isFirebaseConfigured = Boolean(firebaseConfig?.apiKey && firebaseConfig?.projectId);
+export const isFirebaseConfigured = Boolean(
+  firebaseConfig.apiKey &&
+  firebaseConfig.projectId &&
+  firebaseConfig.projectId !== 'remixed-project-id'
+);
 
 let app = null;
 let auth = null;

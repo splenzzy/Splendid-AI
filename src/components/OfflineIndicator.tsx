@@ -12,7 +12,7 @@ export function OfflineIndicator() {
       <div
         role="status"
         aria-live="polite"
-        className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-zinc-900/95 backdrop-blur-md border border-amber-500/40 text-xs font-medium text-amber-200 shadow-lg"
+        className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full liquid-glass-pill border-amber-400/40 text-xs font-medium text-amber-200"
       >
         <WifiOff className="w-3.5 h-3.5 text-amber-400 shrink-0" />
         <span>Offline mode — cached workspace ready; live AI &amp; search pause until reconnected</span>

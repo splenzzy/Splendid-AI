@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import hljs from 'highlight.js';
-import { Check, Copy } from 'lucide-react';
+import { Check, Copy, Download } from 'lucide-react';
 
 interface CodeBlockProps {
   className?: string;
@@ -36,23 +36,65 @@ function CodeBlock({ className, children }: CodeBlockProps) {
     }
   };
 
+  const handleDownload = () => {
+    const extMap: Record<string, string> = {
+      tsx: 'tsx',
+      ts: 'ts',
+      jsx: 'jsx',
+      js: 'js',
+      python: 'py',
+      py: 'py',
+      bash: 'sh',
+      sh: 'sh',
+      css: 'css',
+      html: 'html',
+      json: 'json',
+      sql: 'sql',
+    };
+    const ext = extMap[language.toLowerCase()] || 'txt';
+    const filename = `code-snippet-${Date.now()}.${ext}`;
+    const blob = new Blob([rawCode], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  };
+
   return (
-    <div className="my-3 rounded-lg border border-white/10 bg-[#0A0C10] overflow-hidden">
-      <div className="flex items-center justify-between px-3.5 py-2 border-b border-white/10 bg-[#12161F]">
-        <span className="text-xs font-mono text-slate-400">
+    <div className="my-3.5 rounded-2xl liquid-glass overflow-hidden">
+      <div className="flex items-center justify-between px-3.5 py-2.5 border-b border-white/[0.12] bg-white/[0.04]">
+        <span
+          className="text-xs font-mono font-medium"
+          style={{ color: 'var(--glass-accent-soft)' }}
+        >
           {language || 'code'}
         </span>
-        <button
-          type="button"
-          onClick={handleCopy}
-          aria-label={copied ? 'Copied code block' : 'Copy code block'}
-          className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-slate-300 hover:text-white bg-white/5 hover:bg-white/10 rounded transition-colors whitespace-nowrap shrink-0"
-        >
-          {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-          <span>{copied ? 'Copied' : 'Copy'}</span>
-        </button>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={handleDownload}
+            aria-label="Download code snippet"
+            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-200 hover:text-white liquid-glass-pill rounded-full whitespace-nowrap shrink-0"
+          >
+            <Download className="w-3.5 h-3.5" style={{ color: 'var(--glass-accent)' }} />
+            <span>Download</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleCopy}
+            aria-label={copied ? 'Copied code block' : 'Copy code block'}
+            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-200 hover:text-white liquid-glass-pill rounded-full whitespace-nowrap shrink-0"
+          >
+            {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+            <span>{copied ? 'Copied' : 'Copy'}</span>
+          </button>
+        </div>
       </div>
-      <pre className="p-3.5 overflow-x-auto text-[13px] leading-relaxed font-mono">
+      <pre className="p-4 overflow-x-auto text-[13px] leading-[1.55] font-mono text-slate-100 bg-black/25">
         {highlightedHtml ? (
           <code
             className={`hljs ${className || ''}`}
@@ -102,21 +144,21 @@ export function MarkdownRenderer({ content }: { content: string }) {
           ol: ({ children }) => <ol className="list-decimal pl-5 mb-3 space-y-1.5">{children}</ol>,
           li: ({ children }) => <li className="text-slate-200">{children}</li>,
           blockquote: ({ children }) => (
-            <blockquote className="my-3 px-4 py-2.5 rounded-lg border border-white/10 bg-[#12161F] text-slate-300 italic">
+            <blockquote className="my-3 px-4 py-2.5 rounded-2xl liquid-glass text-slate-200 italic">
               {children}
             </blockquote>
           ),
           table: ({ children }) => (
-            <div className="my-3 overflow-x-auto rounded-lg border border-white/10">
+            <div className="my-3 overflow-x-auto rounded-2xl liquid-glass">
               <table className="w-full text-left text-sm border-collapse">{children}</table>
             </div>
           ),
-          thead: ({ children }) => <thead className="bg-[#12161F] text-slate-200">{children}</thead>,
+          thead: ({ children }) => <thead className="bg-white/[0.04] text-slate-100">{children}</thead>,
           th: ({ children }) => (
-            <th className="px-3 py-2 font-medium border-b border-white/10">{children}</th>
+            <th className="px-3 py-2 font-medium border-b border-white/[0.1]">{children}</th>
           ),
           td: ({ children }) => (
-            <td className="px-3 py-2 border-b border-white/5 text-slate-300">{children}</td>
+            <td className="px-3 py-2 border-b border-white/[0.06] text-slate-300">{children}</td>
           ),
           a: ({ href, children }) =>
             isSafeUrl(href) ? (
@@ -124,7 +166,8 @@ export function MarkdownRenderer({ content }: { content: string }) {
                 href={href}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="text-blue-400 hover:text-blue-300 underline underline-offset-2"
+                style={{ color: 'var(--glass-accent-soft)' }}
+                className="hover:underline underline-offset-2"
               >
                 {children}
               </a>
@@ -138,7 +181,7 @@ export function MarkdownRenderer({ content }: { content: string }) {
             }
             return (
               <code
-                className="px-1.5 py-0.5 rounded bg-white/10 text-blue-200 font-mono text-[13px]"
+                className="px-1.5 py-0.5 rounded-md bg-white/[0.08] border border-white/[0.1] text-zinc-100 font-mono text-[13px]"
                 {...props}
               >
                 {children}

@@ -16,15 +16,21 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
-        includeAssets: ['icon.svg', 'apple-touch-icon.png'],
+        includeAssets: [
+          'favicon-32x32.png',
+          'apple-touch-icon.png',
+          'pwa-192x192.png',
+          'pwa-512x512.png',
+          'assets/aistudio/Screenshot_20261213-072310_Chrome_a0ff810f.png',
+        ],
         manifest: {
           id: base,
           name: 'SPLENDID AI',
           short_name: 'SPLENDID',
           description:
             'Sleek dark-mode personal AI workspace with multi-model routing, council synthesis, live web search, and persistent memory.',
-          theme_color: '#09090B',
-          background_color: '#09090B',
+          theme_color: '#06070A',
+          background_color: '#06070A',
           display: 'standalone',
           start_url: base,
           scope: base,

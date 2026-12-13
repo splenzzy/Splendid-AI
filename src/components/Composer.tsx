@@ -37,6 +37,7 @@ interface ComposerProps {
   customInstructionsActive: boolean;
   onOpenChatSettings: () => void;
   draftInsert?: { text: string; nonce: number } | null;
+  onDraftChange?: (hasDraft: boolean) => void;
 }
 
 const MODE_SHORT: Record<IntelligenceMode, string> = {
@@ -46,7 +47,10 @@ const MODE_SHORT: Record<IntelligenceMode, string> = {
   manual: 'Manual',
 };
 
-const PERSONA_ICONS: Record<PersonaPresetId, React.ComponentType<{ className?: string }>> = {
+const PERSONA_ICONS: Record<
+  PersonaPresetId,
+  React.ComponentType<{ className?: string; style?: React.CSSProperties }>
+> = {
   general: Sparkles,
   architect: Code2,
   image_generation: ImageIcon,
@@ -64,6 +68,7 @@ export function Composer({
   customInstructionsActive,
   onOpenChatSettings,
   draftInsert,
+  onDraftChange,
 }: ComposerProps) {
   const [prompt, setPrompt] = useState('');
   const [attachments, setAttachments] = useState<Attachment[]>([]);
@@ -77,6 +82,10 @@ export function Composer({
   const personaContainerRef = useRef<HTMLDivElement>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<BlobPart[]>([]);
+
+  useEffect(() => {
+    onDraftChange?.(prompt.trim().length > 0 || attachments.length > 0);
+  }, [prompt, attachments.length, onDraftChange]);
 
   useEffect(() => {
     if (!draftInsert?.text) return;
@@ -266,7 +275,7 @@ export function Composer({
           aria-hidden="true"
         />
       )}
-      <div className="relative z-40 shrink-0 px-4 sm:px-6 pb-4 pt-2 bg-gradient-to-t from-[#09090B] via-[#09090B]/95 to-transparent">
+      <div className="relative z-40 shrink-0 px-4 sm:px-6 pb-4 pt-2 bg-gradient-to-t from-[#06070A]/80 via-[#06070A]/30 to-transparent">
         <form onSubmit={handleSubmit} className="relative max-w-3xl mx-auto space-y-2">
         {/* Attachment Preview Strip */}
         {attachments.length > 0 && (
@@ -274,7 +283,7 @@ export function Composer({
             {attachments.map((att) => (
               <div
                 key={att.id}
-                className="flex items-center gap-2 px-2.5 py-1.5 rounded-full bg-zinc-900/80 backdrop-blur-md border border-white/10 text-xs text-zinc-200"
+                className="flex items-center gap-2 px-2.5 py-1.5 rounded-full liquid-glass-pill text-xs text-zinc-200"
               >
                 {att.type === 'image' && att.dataUrl ? (
                   <img
@@ -284,7 +293,7 @@ export function Composer({
                     className="w-5 h-5 rounded-full object-cover"
                   />
                 ) : (
-                  <FileText className="w-3.5 h-3.5 text-blue-400 shrink-0" />
+                  <FileText className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--glass-accent)' }} />
                 )}
                 <span className="max-w-[140px] truncate">{att.name}</span>
                 <button
@@ -306,8 +315,8 @@ export function Composer({
           <p className="text-xs text-amber-300 px-2">{voiceError}</p>
         )}
 
-        {/* Floating Glassmorphic Composer Pill */}
-        <div className="rounded-3xl bg-zinc-900/80 backdrop-blur-xl border border-white/10 shadow-2xl focus-within:border-blue-500/40 focus-within:ring-2 focus-within:ring-blue-500/15 transition-all px-4 py-3 space-y-2">
+        {/* Floating Liquid Glass Composer Dock */}
+        <div className="rounded-3xl liquid-glass focus-within:border-white/30 focus-within:ring-2 focus-within:ring-white/15 transition-all duration-300 px-4 py-3 space-y-2">
           <textarea
             ref={textareaRef}
             rows={1}
@@ -329,7 +338,7 @@ export function Composer({
           />
 
           <div className="flex items-center justify-between gap-2 pt-1">
-            <div className="flex flex-wrap items-center gap-1 min-w-0">
+            <div className="flex flex-wrap items-center gap-1.5 min-w-0">
               <input
                 ref={fileInputRef}
                 type="file"
@@ -347,7 +356,7 @@ export function Composer({
                 onClick={() => fileInputRef.current?.click()}
                 aria-label="Attach image or document"
                 title="Attach file"
-                className="p-2 rounded-full text-zinc-400 hover:text-white hover:bg-white/[0.07] transition-colors shrink-0 min-h-[38px] min-w-[38px] flex items-center justify-center"
+                className="p-2 rounded-full text-zinc-300 hover:text-white hover:bg-white/[0.12] border border-transparent hover:border-white/25 transition-all duration-300 shrink-0 min-h-[38px] min-w-[38px] flex items-center justify-center"
               >
                 <Paperclip className="w-4 h-4" />
               </button>
@@ -358,10 +367,10 @@ export function Composer({
                 disabled={isTranscribing}
                 aria-label={isRecording ? 'Stop voice recording' : 'Record voice input'}
                 title={isRecording ? 'Stop recording' : 'Voice input'}
-                className={`p-2 rounded-full transition-colors shrink-0 min-h-[38px] min-w-[38px] flex items-center justify-center ${
+                className={`p-2 rounded-full transition-all duration-300 shrink-0 min-h-[38px] min-w-[38px] flex items-center justify-center border ${
                   isRecording
-                    ? 'bg-red-500/20 text-red-400 hover:bg-red-500/30'
-                    : 'text-zinc-400 hover:text-white hover:bg-white/[0.07]'
+                    ? 'bg-red-500/20 border-red-400/40 text-red-300 hover:bg-red-500/30'
+                    : 'border-transparent text-zinc-300 hover:text-white hover:bg-white/[0.12] hover:border-white/25'
                 }`}
               >
                 {isRecording ? <Square className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
@@ -375,16 +384,19 @@ export function Composer({
                   aria-haspopup="menu"
                   aria-expanded={personaMenuOpen}
                   aria-label={`Persona: ${activePersona.label}`}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 min-h-[30px] ${
+                  className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-medium whitespace-nowrap shrink-0 min-h-[30px] ${
                     persona !== 'general'
-                      ? 'bg-blue-500/15 border-blue-500/35 text-blue-200 hover:bg-blue-500/25'
-                      : 'bg-white/[0.04] hover:bg-white/[0.08] border-white/[0.08] text-zinc-300 hover:text-white'
+                      ? 'liquid-glass-pill-active text-white'
+                      : 'liquid-glass-pill text-zinc-200 hover:text-white'
                   }`}
                 >
-                  <ActivePersonaIcon className="w-3 h-3 text-blue-400 shrink-0" />
+                  <ActivePersonaIcon
+                    className="w-3 h-3 shrink-0"
+                    style={{ color: 'var(--glass-accent)' }}
+                  />
                   <span>{activePersona.shortLabel}</span>
                   <ChevronDown
-                    className={`w-3 h-3 text-zinc-400 transition-transform ${
+                    className={`w-3 h-3 text-zinc-400 transition-transform duration-300 ${
                       personaMenuOpen ? 'rotate-180' : ''
                     }`}
                   />
@@ -394,7 +406,7 @@ export function Composer({
                   <div
                     role="menu"
                     aria-label="Select AI Persona"
-                    className="absolute bottom-full left-0 right-0 sm:right-auto mb-2.5 w-full sm:w-80 max-h-[min(60dvh,22rem)] overflow-y-auto overscroll-contain rounded-2xl bg-[#10131A] border border-white/15 shadow-[0_24px_64px_rgba(0,0,0,0.92)] p-2 z-50 space-y-1"
+                    className="absolute bottom-full left-0 right-0 sm:right-auto mb-2.5 w-full sm:w-80 max-h-[min(60dvh,22rem)] overflow-y-auto overscroll-contain rounded-2xl liquid-glass-popover p-2 z-50 space-y-1"
                   >
                     <p className="px-2.5 pt-1 pb-0.5 text-[11px] font-medium text-zinc-400">
                       Workspace Persona
@@ -413,16 +425,15 @@ export function Composer({
                             onChangePersona(preset.id as PersonaPresetId);
                             setPersonaMenuOpen(false);
                           }}
-                          className={`w-full text-left px-2.5 py-2 rounded-xl transition-colors flex items-start gap-2.5 ${
+                          className={`w-full text-left px-2.5 py-2 rounded-xl transition-all duration-200 flex items-start gap-2.5 border ${
                             isSelected
-                              ? 'bg-blue-500/15 border border-blue-500/30 text-white'
-                              : 'hover:bg-white/[0.06] border border-transparent text-zinc-200'
+                              ? 'bg-white/[0.1] border-white/25 text-white shadow-[inset_0_1px_1px_rgba(255,255,255,0.2)]'
+                              : 'hover:bg-white/[0.08] border-transparent hover:border-white/15 text-zinc-200'
                           }`}
                         >
                           <PresetIcon
-                            className={`w-3.5 h-3.5 mt-0.5 shrink-0 ${
-                              isSelected ? 'text-blue-400' : 'text-zinc-400'
-                            }`}
+                            className="w-3.5 h-3.5 mt-0.5 shrink-0"
+                            style={{ color: isSelected ? 'var(--glass-accent)' : '#a1a1aa' }}
                           />
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center justify-between gap-2">
@@ -430,7 +441,10 @@ export function Composer({
                                 {preset.label}
                               </span>
                               {isSelected && (
-                                <Check className="w-3.5 h-3.5 text-blue-400 shrink-0" />
+                                <Check
+                                  className="w-3.5 h-3.5 shrink-0"
+                                  style={{ color: 'var(--glass-accent)' }}
+                                />
                               )}
                             </div>
                             <p className="text-[11px] text-zinc-400 leading-snug mt-0.5 break-words">
@@ -448,27 +462,30 @@ export function Composer({
                 type="button"
                 onClick={onOpenChatSettings}
                 aria-label="Model and custom instructions settings"
-                className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] text-[11px] text-zinc-400 hover:text-zinc-200 transition-colors whitespace-nowrap shrink-0 min-h-[30px]"
+                className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1 rounded-full liquid-glass-pill text-[11px] font-medium text-zinc-200 hover:text-white whitespace-nowrap shrink-0 min-h-[30px]"
               >
-                <SlidersHorizontal className="w-3 h-3 text-blue-400 shrink-0" />
+                <SlidersHorizontal
+                  className="w-3 h-3 shrink-0"
+                  style={{ color: 'var(--glass-accent)' }}
+                />
                 <span>{MODE_SHORT[intelligenceMode]}</span>
                 {customInstructionsActive && (
                   <>
                     <span aria-hidden="true">·</span>
-                    <span className="text-blue-300">Rules On</span>
+                    <span style={{ color: 'var(--glass-accent-soft)' }}>Rules On</span>
                   </>
                 )}
               </button>
 
-              {isImageInput && (
-                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-blue-500/15 border border-blue-500/30 text-[11px] font-medium text-blue-300 whitespace-nowrap shrink-0">
-                  <ImageIcon className="w-3 h-3 shrink-0" />
+              {(isImageInput || persona === 'image_generation') && (
+                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full liquid-glass-pill-active text-[11px] font-medium text-white whitespace-nowrap shrink-0">
+                  <ImageIcon className="w-3 h-3 shrink-0" style={{ color: 'var(--glass-accent-soft)' }} />
                   <span>Image request</span>
                 </span>
               )}
 
               {isLikelyWebSearch && (
-                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-[11px] font-medium text-emerald-300 whitespace-nowrap shrink-0">
+                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full liquid-glass-pill text-[11px] font-medium text-emerald-300 border-emerald-400/30 whitespace-nowrap shrink-0">
                   <Globe className="w-3 h-3 shrink-0" />
                   <span>Web search</span>
                 </span>
@@ -480,7 +497,7 @@ export function Composer({
                 type="button"
                 onClick={onStopGenerating}
                 aria-label="Stop generating"
-                className="w-9 h-9 rounded-full bg-white text-zinc-950 hover:bg-zinc-200 transition-colors flex items-center justify-center shrink-0 shadow-md"
+                className="w-9 h-9 rounded-full liquid-glass-pill text-white flex items-center justify-center shrink-0"
               >
                 <Square className="w-3.5 h-3.5 fill-current" />
               </button>
@@ -489,9 +506,13 @@ export function Composer({
                 type="submit"
                 disabled={isSending || (!prompt.trim() && attachments.length === 0)}
                 aria-label={isImageInput ? 'Generate image' : 'Send message'}
-                className="w-9 h-9 rounded-full bg-gradient-to-tr from-white via-zinc-100 to-blue-100 hover:opacity-90 disabled:opacity-25 disabled:pointer-events-none text-zinc-950 transition-all flex items-center justify-center shrink-0 shadow-md"
+                className="w-9 h-9 rounded-full liquid-drop-btn text-white disabled:opacity-25 disabled:pointer-events-none flex items-center justify-center shrink-0 overflow-hidden"
               >
-                <ArrowUp className="w-4 h-4 stroke-[2.25]" />
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-x-1.5 top-0.5 h-3 rounded-full bg-gradient-to-b from-white/50 to-transparent"
+                />
+                <ArrowUp className="w-4 h-4 stroke-[2.3] relative z-10 drop-shadow-xs" />
               </button>
             )}
           </div>

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { Sparkles } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
+import { AppLogo } from './AppLogo';
 
 interface ThinkingIndicatorProps {
   steps: string[];
@@ -31,15 +31,9 @@ export function ThinkingIndicator({ steps }: ThinkingIndicatorProps) {
       aria-live="polite"
       className="flex items-start gap-3.5 py-2"
     >
-      {/* Glowing Pulsing Gradient Orb */}
-      <div className="relative mt-0.5 shrink-0">
-        <span
-          aria-hidden="true"
-          className="absolute inset-0 rounded-full bg-gradient-to-tr from-blue-500/60 via-indigo-400/60 to-cyan-400/60 blur-md animate-pulse"
-        />
-        <div className="relative w-7 h-7 rounded-full bg-gradient-to-tr from-blue-600 via-indigo-500 to-cyan-400 flex items-center justify-center shadow-[0_0_16px_rgba(59,130,246,0.4)]">
-          <Sparkles className="w-3.5 h-3.5 text-white animate-pulse" />
-        </div>
+      {/* Pulsing Application Logo Avatar */}
+      <div className="mt-0.5 shrink-0">
+        <AppLogo size="sm" rounded="full" pulse />
       </div>
 
       {/* Transitioning Status + Shimmer Lines */}

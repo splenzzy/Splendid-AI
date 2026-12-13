@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Download, Share, Smartphone, X } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
+import { AppLogo } from './AppLogo';
 
 interface PWAInstallButtonProps {
   variant?: 'sidebar' | 'settings';
@@ -46,16 +47,19 @@ export function PWAInstallButton({ variant = 'sidebar' }: PWAInstallButtonProps)
         }}
         className={
           variant === 'settings'
-            ? 'w-full inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-lg bg-blue-600/20 hover:bg-blue-600/30 border border-blue-500/40 text-xs font-medium text-blue-200 transition-colors whitespace-nowrap'
-            : 'w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-xs font-medium text-blue-200 hover:text-white bg-blue-600/15 hover:bg-blue-600/25 border border-blue-500/30 transition-colors'
+            ? 'w-full inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-full liquid-glass-pill-active text-xs font-medium text-white whitespace-nowrap'
+            : 'w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-full text-xs font-medium text-white liquid-glass-pill-active'
         }
       >
         <span className="flex items-center gap-2">
-          <Download className="w-3.5 h-3.5 text-blue-400 shrink-0" />
+          <Download className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--glass-accent-soft)' }} />
           <span>Install App</span>
         </span>
         {variant === 'sidebar' && (
-          <span className="text-[10px] font-mono uppercase tracking-wider text-blue-300">
+          <span
+            className="text-[10px] font-mono uppercase tracking-wider"
+            style={{ color: 'var(--glass-accent-soft)' }}
+          >
             PWA
           </span>
         )}
@@ -72,17 +76,20 @@ export function PWAInstallButton({ variant = 'sidebar' }: PWAInstallButtonProps)
             role="dialog"
             aria-modal="true"
             aria-label="Install SPLENDID AI on iOS"
-            className="relative z-10 w-full max-w-sm rounded-xl border border-white/10 bg-[#12161F] p-5 shadow-2xl space-y-3"
+            className="relative z-10 w-full max-w-sm rounded-2xl liquid-glass-surface p-5 space-y-3"
           >
             <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold font-display text-white">
-                Install SPLENDID AI
-              </h3>
+              <div className="flex items-center gap-2">
+                <AppLogo size="xs" rounded="lg" />
+                <h3 className="text-sm font-semibold font-display text-white">
+                  Install SPLENDID AI
+                </h3>
+              </div>
               <button
                 type="button"
                 onClick={() => setShowIOSGuide(false)}
                 aria-label="Close install instructions"
-                className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-white/5"
+                className="p-1 rounded-full liquid-glass-pill text-slate-300 hover:text-white"
               >
                 <X className="w-4 h-4" />
               </button>

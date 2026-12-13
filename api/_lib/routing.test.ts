@@ -112,9 +112,10 @@ test('formatMemoriesForPrompt builds system block and deriveChatTitle formats ti
 });
 
 test('persona presets configure system prompt and Deep Researcher auto-activates search + council', () => {
-  assert.equal(PERSONA_PRESETS.length, 4);
+  assert.equal(PERSONA_PRESETS.length, 5);
   assert.equal(formatPersonaForPrompt('general'), '');
   assert.ok(formatPersonaForPrompt('architect').includes('Web & Code Architect'));
+  assert.ok(formatPersonaForPrompt('image_generation').includes('Image Generation'));
   assert.ok(formatPersonaForPrompt('image_pro').includes('Image Prompt Pro'));
 
   const researcher = getPersonaPreset('researcher');

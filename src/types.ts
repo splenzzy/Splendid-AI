@@ -2,6 +2,8 @@ export type IntelligenceMode = 'auto' | 'council' | 'compare' | 'manual';
 
 export type PersonaPresetId = 'general' | 'architect' | 'image_generation' | 'image_pro' | 'researcher';
 
+export type GlassAccentId = 'indigo' | 'cyan' | 'emerald' | 'rose';
+
 export interface CustomInstructionsSettings {
   content: string;
   enabled: boolean;
