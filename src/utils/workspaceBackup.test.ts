@@ -43,7 +43,16 @@ test('parseAndValidateBackup parses valid backup and sanitizes invalid categorie
       {
         id: 'chat!@#_abc',
         title: 'Restored Thread',
-        messages: [{ id: 'm1', role: 'assistant', content: 'Hi there!' }],
+        tags: [{ id: 'work', label: 'Work', color: 'indigo' }],
+        messages: [
+          {
+            id: 'm1',
+            role: 'assistant',
+            content: 'Hi there!',
+            bookmarked: true,
+            tags: [{ id: 'important', label: 'Important', color: 'amber' }],
+          },
+        ],
       },
     ],
     memories: [
@@ -52,7 +61,12 @@ test('parseAndValidateBackup parses valid backup and sanitizes invalid categorie
       { content: '   ', category: 'fact' },
     ],
     templates: [
-      { title: 'Code Review', content: 'Review this code for bugs.', category: 'coding' },
+      {
+        title: 'Code Review',
+        content: 'Review this code for bugs.',
+        category: 'coding',
+        tags: [{ id: 'code', label: 'Code', color: 'cyan' }],
+      },
     ],
     customInstructions: {
       content: 'Reply in concise technical bullet points.',
@@ -63,10 +77,14 @@ test('parseAndValidateBackup parses valid backup and sanitizes invalid categorie
   const parsed = parseAndValidateBackup(raw);
   assert.equal(parsed.chats.length, 1);
   assert.equal(parsed.chats[0].id, 'chat_abc');
+  assert.equal(parsed.chats[0].tags?.[0]?.label, 'Work');
+  assert.equal(parsed.chats[0].messages[0].bookmarked, true);
+  assert.equal(parsed.chats[0].messages[0].tags?.[0]?.color, 'amber');
   assert.equal(parsed.memories.length, 2);
   assert.equal(parsed.memories[1].category, 'fact');
   assert.equal(parsed.templates.length, 1);
   assert.equal(parsed.templates[0].category, 'coding');
+  assert.equal(parsed.templates[0].tags?.[0]?.color, 'cyan');
   assert.equal(parsed.customInstructions?.content, 'Reply in concise technical bullet points.');
   assert.equal(parsed.customInstructions?.enabled, true);
 });

@@ -130,6 +130,15 @@ export function ChatSettingsModal({
     }
   }, [isOpen, customInstructions.content, customInstructions.enabled]);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, onClose]);
+
   if (!isOpen) return null;
 
   const isInstructionsDirty =

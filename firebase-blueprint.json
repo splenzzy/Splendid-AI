@@ -25,7 +25,15 @@
         },
         "messages": {
           "type": "array",
-          "description": "Bounded list of chat messages (max 150 items per chat document)"
+          "description": "Bounded list of chat messages (max 150 items per chat document), including optional per-message tags and bookmark state"
+        },
+        "pinned": {
+          "type": "boolean",
+          "description": "Whether the conversation is pinned in the sidebar"
+        },
+        "tags": {
+          "type": "array",
+          "description": "Bounded list of color-coded category tags on the conversation thread (max 10)"
         },
         "createdAt": {
           "type": "string",
@@ -122,6 +130,10 @@
           "description": "Template organization category",
           "enum": ["general", "coding", "research", "writing"],
           "maxLength": 32
+        },
+        "tags": {
+          "type": "array",
+          "description": "Bounded list of color-coded category tags on the saved prompt bookmark (max 10)"
         },
         "createdAt": {
           "type": "string",

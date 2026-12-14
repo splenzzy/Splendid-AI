@@ -4,6 +4,14 @@ export type PersonaPresetId = 'general' | 'architect' | 'image_generation' | 'im
 
 export type GlassAccentId = 'indigo' | 'cyan' | 'emerald' | 'rose';
 
+export type TagColorId = 'indigo' | 'cyan' | 'emerald' | 'amber' | 'rose' | 'violet';
+
+export interface TagItem {
+  id: string;
+  label: string;
+  color: TagColorId;
+}
+
 export interface CustomInstructionsSettings {
   content: string;
   enabled: boolean;
@@ -67,6 +75,8 @@ export interface ChatMessage {
   imagePrompt?: string;
   followUps?: string[];
   error?: string;
+  tags?: TagItem[];
+  bookmarked?: boolean;
 }
 
 export interface ChatThread {
@@ -75,6 +85,7 @@ export interface ChatThread {
   title: string;
   messages: ChatMessage[];
   pinned?: boolean;
+  tags?: TagItem[];
   createdAt: number;
   updatedAt: number;
 }
@@ -99,6 +110,7 @@ export interface PromptTemplate {
   title: string;
   content: string;
   category: TemplateCategory;
+  tags?: TagItem[];
   createdAt: number;
   updatedAt: number;
 }

@@ -7,6 +7,7 @@ import type {
   TemplateCategory,
   WorkspaceBackup,
 } from '../types';
+import { sanitizeTags } from './tags';
 
 const VALID_MEMORY_CATEGORIES: MemoryCategory[] = [
   'preference',
@@ -105,14 +106,19 @@ export function parseAndValidateBackup(rawJson: string): ParsedBackupResult {
               ...(typeof m.latencyMs === 'number' ? { latencyMs: m.latencyMs } : {}),
               ...(typeof m.imageUrl === 'string' ? { imageUrl: m.imageUrl } : {}),
               ...(typeof m.imagePrompt === 'string' ? { imagePrompt: m.imagePrompt } : {}),
+              ...(typeof m.bookmarked === 'boolean' ? { bookmarked: m.bookmarked } : {}),
+              ...(Array.isArray(m.tags) && m.tags.length > 0 ? { tags: sanitizeTags(m.tags) } : {}),
             }));
 
           const titleRaw = typeof c.title === 'string' ? c.title.trim() : '';
+          const chatTags = sanitizeTags(c.tags, 10);
           return {
             id: sanitizeId(c.id, 'chat'),
             userId: typeof c.userId === 'string' ? c.userId : 'imported',
             title: (titleRaw || 'Imported Chat').slice(0, 200),
             messages,
+            ...(typeof c.pinned === 'boolean' ? { pinned: c.pinned } : {}),
+            ...(chatTags.length > 0 ? { tags: chatTags } : {}),
             createdAt: typeof c.createdAt === 'number' ? c.createdAt : now,
             updatedAt: typeof c.updatedAt === 'number' ? c.updatedAt : now,
           };
@@ -151,12 +157,14 @@ export function parseAndValidateBackup(rawJson: string): ParsedBackupResult {
           const cat = VALID_TEMPLATE_CATEGORIES.includes(t.category as TemplateCategory)
             ? (t.category as TemplateCategory)
             : 'general';
+          const tplTags = sanitizeTags(t.tags, 10);
           return {
             id: sanitizeId(t.id, 'tpl'),
             userId: typeof t.userId === 'string' ? t.userId : 'imported',
             title,
             content,
             category: cat,
+            ...(tplTags.length > 0 ? { tags: tplTags } : {}),
             createdAt: typeof t.createdAt === 'number' ? t.createdAt : now,
             updatedAt: typeof t.updatedAt === 'number' ? t.updatedAt : now,
           };

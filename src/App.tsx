@@ -7,8 +7,10 @@ import {
   detectPromptIntent,
   MODEL_CATALOG,
 } from '../api/_lib/routing.js';
+import { AmbientBackground } from './components/AmbientBackground';
 import { AppLogo } from './components/AppLogo';
 import { ArtifactDrawer } from './components/ArtifactDrawer';
+import { BookmarksDrawer } from './components/BookmarksDrawer';
 import { ChatAnalyticsModal } from './components/ChatAnalyticsModal';
 import { ChatSettingsModal } from './components/ChatSettingsModal';
 import { Composer } from './components/Composer';
@@ -56,9 +58,11 @@ import type {
   MemoryItem,
   PersonaPresetId,
   PromptTemplate,
+  TagItem,
   TemplateCategory,
 } from './types';
 import type { CodeArtifact } from './utils/artifacts';
+import { extractBookmarkedMessages, sanitizeTags } from './utils/tags';
 import {
   getAccentCssVars,
   loadSavedGlassAccent,
@@ -122,20 +126,8 @@ export default function App() {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [authMessage, setAuthMessage] = useState<string | null>(null);
-  const [mousePos, setMousePos] = useState({ x: 0, y: 0 });
 
   const urlPrefix = useMemo(() => getClientUrlPrefix(), []);
-
-  useEffect(() => {
-    const handleMouseMove = (e: MouseEvent) => {
-      const { innerWidth, innerHeight } = window;
-      const x = (e.clientX / innerWidth - 0.5) * 35;
-      const y = (e.clientY / innerHeight - 0.5) * 35;
-      setMousePos({ x, y });
-    };
-    window.addEventListener('mousemove', handleMouseMove, { passive: true });
-    return () => window.removeEventListener('mousemove', handleMouseMove);
-  }, []);
 
   const [chats, setChats] = useState<ChatThread[]>([]);
   const [activeChatId, setActiveChatId] = useState<string | null>(() => {
@@ -180,6 +172,7 @@ export default function App() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [desktopSidebarOpen, setDesktopSidebarOpen] = useState(true);
   const [memoryDrawerOpen, setMemoryDrawerOpen] = useState(false);
+  const [bookmarksDrawerOpen, setBookmarksDrawerOpen] = useState(false);
   const [chatSettingsOpen, setChatSettingsOpen] = useState(false);
   const [chatAnalyticsOpen, setChatAnalyticsOpen] = useState(false);
   const [healthModalOpen, setHealthModalOpen] = useState(false);
@@ -192,6 +185,7 @@ export default function App() {
 
   const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null);
   const [streamingMessageId, setStreamingMessageId] = useState<string | null>(null);
+  const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
   const [thinkingSteps, setThinkingSteps] = useState<string[]>([]);
   const [memoryToast, setMemoryToast] = useState<string | null>(null);
   const [showJumpToLatest, setShowJumpToLatest] = useState(false);
@@ -200,6 +194,7 @@ export default function App() {
   const scrollContainerRef = useRef<HTMLElement>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
   const preResearcherModeRef = useRef<IntelligenceMode | null>(null);
+  const pendingScrollMessageIdRef = useRef<string | null>(null);
 
   const handleMainScroll = () => {
     const el = scrollContainerRef.current;
@@ -318,6 +313,31 @@ export default function App() {
     [chats, activeChatId]
   );
 
+  const bookmarkCount = useMemo(
+    () => extractBookmarkedMessages(chats).length,
+    [chats]
+  );
+
+  useEffect(() => {
+    const targetMsgId = pendingScrollMessageIdRef.current;
+    if (!targetMsgId || !activeChat) return;
+    if (!activeChat.messages.some((m) => m.id === targetMsgId)) return;
+
+    const timer = window.setTimeout(() => {
+      const el = document.getElementById(`msg-${targetMsgId}`);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        setHighlightedMessageId(targetMsgId);
+        pendingScrollMessageIdRef.current = null;
+        window.setTimeout(() => {
+          setHighlightedMessageId((prev) => (prev === targetMsgId ? null : prev));
+        }, 2400);
+      }
+    }, 80);
+
+    return () => window.clearTimeout(timer);
+  }, [activeChatId, activeChat]);
+
 
 
   // Sync active chat ID to browser URL path prefix (<prefix>c/<chatId>)
@@ -411,6 +431,54 @@ export default function App() {
         })
     );
     await updateChatRecord(uid, chatId, { pinned: nextPinned });
+  };
+
+  const handleUpdateChatTags = async (chatId: string, nextTags: TagItem[]) => {
+    const uid = user?.uid || null;
+    const cleanTags = sanitizeTags(nextTags, 10);
+    setChats((prev) =>
+      prev.map((c) => (c.id === chatId ? { ...c, tags: cleanTags } : c))
+    );
+    await updateChatRecord(uid, chatId, { tags: cleanTags });
+  };
+
+  const handleToggleMessageBookmark = async (chatId: string, messageId: string) => {
+    const uid = user?.uid || null;
+    const targetChat = chats.find((c) => c.id === chatId);
+    if (!targetChat) return;
+    const nextMessages = targetChat.messages.map((m) =>
+      m.id === messageId ? { ...m, bookmarked: !m.bookmarked } : m
+    );
+    setChats((prev) =>
+      prev.map((c) => (c.id === chatId ? { ...c, messages: nextMessages } : c))
+    );
+    await updateChatRecord(uid, chatId, { messages: nextMessages });
+  };
+
+  const handleUpdateMessageTags = async (
+    chatId: string,
+    messageId: string,
+    nextTags: TagItem[]
+  ) => {
+    const uid = user?.uid || null;
+    const targetChat = chats.find((c) => c.id === chatId);
+    if (!targetChat) return;
+    const cleanTags = sanitizeTags(nextTags);
+    const nextMessages = targetChat.messages.map((m) =>
+      m.id === messageId
+        ? { ...m, tags: cleanTags.length > 0 ? cleanTags : undefined }
+        : m
+    );
+    setChats((prev) =>
+      prev.map((c) => (c.id === chatId ? { ...c, messages: nextMessages } : c))
+    );
+    await updateChatRecord(uid, chatId, { messages: nextMessages });
+  };
+
+  const handleJumpToMessage = (chatId: string, messageId: string) => {
+    pendingScrollMessageIdRef.current = messageId;
+    setStreamingMessageId(null);
+    setActiveChatId(chatId);
   };
 
   const handleToggleCompareModel = (modelId: string) => {
@@ -923,6 +991,7 @@ export default function App() {
     title: string;
     content: string;
     category: TemplateCategory;
+    tags?: TagItem[];
   }) => {
     const uid = user?.uid || null;
     const saved = await addTemplateRecord(uid, data);
@@ -933,7 +1002,7 @@ export default function App() {
 
   const handleUpdateTemplate = async (
     id: string,
-    data: { title: string; content: string; category: TemplateCategory }
+    data: { title: string; content: string; category: TemplateCategory; tags?: TagItem[] }
   ) => {
     const uid = user?.uid || null;
     if (!uid) {
@@ -1039,39 +1108,7 @@ export default function App() {
         style={accentCssVars as React.CSSProperties}
         className="h-dvh w-full overflow-hidden flex bg-[#06070A] text-zinc-100 relative"
       >
-        {/* Fixed Ambient Refractive Background Orbs with Mouse Parallax */}
-        <div
-          aria-hidden="true"
-          className="pointer-events-none fixed inset-0 overflow-hidden z-0"
-        >
-          <div
-            className="absolute -top-44 -left-40 w-[560px] h-[560px] transition-transform duration-700 ease-out"
-            style={{ transform: `translate3d(${mousePos.x * 0.8}px, ${mousePos.y * 0.8}px, 0)` }}
-          >
-            <div
-              className="ambient-orb-1 w-full h-full rounded-full blur-[120px]"
-              style={{ backgroundColor: 'var(--glass-orb-1)' }}
-            />
-          </div>
-          <div
-            className="absolute top-1/3 -right-32 w-[520px] h-[520px] transition-transform duration-700 ease-out"
-            style={{ transform: `translate3d(${-mousePos.x * 1.1}px, ${-mousePos.y * 1.1}px, 0)` }}
-          >
-            <div
-              className="ambient-orb-2 w-full h-full rounded-full blur-[120px]"
-              style={{ backgroundColor: 'var(--glass-orb-2)' }}
-            />
-          </div>
-          <div
-            className="absolute -bottom-36 left-1/4 w-[620px] h-[620px] transition-transform duration-700 ease-out"
-            style={{ transform: `translate3d(${mousePos.x * 0.6}px, ${-mousePos.y * 0.9}px, 0)` }}
-          >
-            <div
-              className="ambient-orb-3 w-full h-full rounded-full blur-[140px]"
-              style={{ backgroundColor: 'var(--glass-orb-3)' }}
-            />
-          </div>
-        </div>
+        <AmbientBackground />
 
       <Sidebar
         isOpen={sidebarOpen}
@@ -1087,6 +1124,7 @@ export default function App() {
         onRenameChat={handleRenameChat}
         onDeleteChat={handleDeleteChat}
         onTogglePinChat={handleTogglePinChat}
+        onUpdateChatTags={handleUpdateChatTags}
         templates={templates}
         onAddTemplate={handleAddTemplate}
         onUpdateTemplate={handleUpdateTemplate}
@@ -1100,6 +1138,8 @@ export default function App() {
         onToggleCompareModel={handleToggleCompareModel}
         customInstructions={customInstructions}
         memoryCount={memories.length}
+        bookmarkCount={bookmarkCount}
+        onOpenBookmarks={() => setBookmarksDrawerOpen(true)}
         onOpenMemoryBank={() => setMemoryDrawerOpen(true)}
         onOpenChatSettings={() => setChatSettingsOpen(true)}
         onOpenChatAnalytics={() => setChatAnalyticsOpen(true)}
@@ -1221,6 +1261,7 @@ export default function App() {
                   isLatestAssistant={
                     msg.role === 'assistant' && idx === activeChat.messages.length - 1
                   }
+                  isHighlighted={highlightedMessageId === msg.id}
                   isSpeaking={speakingMessageId === msg.id}
                   isStreaming={streamingMessageId === msg.id}
                   onStreamComplete={(id) =>
@@ -1229,6 +1270,12 @@ export default function App() {
                   onToggleSpeak={handleToggleSpeak}
                   onRegenerate={handleRegenerate}
                   onEditMessage={handleEditMessage}
+                  onToggleBookmark={(msgId) =>
+                    handleToggleMessageBookmark(activeChat.id, msgId)
+                  }
+                  onUpdateTags={(msgId, nextTags) =>
+                    handleUpdateMessageTags(activeChat.id, msgId, nextTags)
+                  }
                   onOpenArtifact={setActiveArtifact}
                   onSelectFollowUp={(followUpPrompt) =>
                     handleSend({ prompt: followUpPrompt, attachments: [] })
@@ -1264,6 +1311,15 @@ export default function App() {
       <ArtifactDrawer
         artifact={activeArtifact}
         onClose={() => setActiveArtifact(null)}
+      />
+
+      <BookmarksDrawer
+        isOpen={bookmarksDrawerOpen}
+        onClose={() => setBookmarksDrawerOpen(false)}
+        chats={chats}
+        onJumpToMessage={handleJumpToMessage}
+        onToggleMessageBookmark={handleToggleMessageBookmark}
+        onUpdateMessageTags={handleUpdateMessageTags}
       />
 
       <MemoryDrawer

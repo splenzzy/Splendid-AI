@@ -6,8 +6,9 @@
 3. Document IDs (`userId`, `chatId`, `memoryId`) must match `^[a-zA-Z0-9_\-]+$` and be at most 128 characters.
 4. Every string field has strict `.size()` upper/lower bounds matching `firebase-blueprint.json` (`title`: 1..200, `content`: 1..500, `category`: enum, `source`: enum).
 5. `messages` array on a chat document is strictly bounded (`<= 150` items) and validated when non-empty.
-6. All `createdAt` and `updatedAt` timestamps must equal `request.time` on creation, and `createdAt` is immutable on update while `updatedAt == request.time`.
-7. Shadow fields ("ghost fields") are rejected via `keys().hasAll(...) && keys().hasOnly(...)` on create and `affectedKeys().hasOnly(...)` on update.
+6. Optional `tags` arrays on Chat and PromptTemplate documents are bounded (`<= 10` items), with validated `{ id, label, color }` maps restricted to `['indigo', 'cyan', 'emerald', 'amber', 'rose', 'violet']` and label length `1..24`.
+7. All `createdAt` and `updatedAt` timestamps must equal `request.time` on creation, and `createdAt` is immutable on update while `updatedAt == request.time`.
+8. Shadow fields ("ghost fields") are rejected via `keys().hasAll(...) && keys().hasOnly(...)` on create and `affectedKeys().hasOnly(...)` on update.
 
 ## 2. Adversarial "Dirty Dozen" Payloads
 1. Cross-user chat read/write (`userId = "victim_uid"`, `auth.uid = "attacker_uid"`).

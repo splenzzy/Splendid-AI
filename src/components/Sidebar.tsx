@@ -16,6 +16,7 @@ import {
   Settings,
   SlidersHorizontal,
   Sparkles,
+  Tag,
   Trash2,
   X,
 } from 'lucide-react';
@@ -26,11 +27,24 @@ import type {
   HealthStatus,
   IntelligenceMode,
   PromptTemplate,
+  TagColorId,
+  TagItem,
   TemplateCategory,
 } from '../types';
+import {
+  collectWorkspaceTags,
+  filterChatsByTagAndQuery,
+  getCombinedChatTags,
+  getTagColorStyle,
+  removeTagFromList,
+  sanitizeTags,
+  TAG_COLOR_LIST,
+} from '../utils/tags';
 import { filterTemplates } from '../utils/workspaceBackup';
 import { AppLogo } from './AppLogo';
 import { PWAInstallButton } from './PWAInstallButton';
+import { TagBadge } from './TagBadge';
+import { TagPickerPopover } from './TagPickerPopover';
 
 interface SidebarProps {
   isOpen: boolean;
@@ -43,15 +57,17 @@ interface SidebarProps {
   onRenameChat: (chatId: string, title: string) => void;
   onDeleteChat: (chatId: string) => void;
   onTogglePinChat: (chatId: string) => void;
+  onUpdateChatTags: (chatId: string, tags: TagItem[]) => void;
   templates: PromptTemplate[];
   onAddTemplate: (data: {
     title: string;
     content: string;
     category: TemplateCategory;
+    tags?: TagItem[];
   }) => Promise<void>;
   onUpdateTemplate: (
     id: string,
-    data: { title: string; content: string; category: TemplateCategory }
+    data: { title: string; content: string; category: TemplateCategory; tags?: TagItem[] }
   ) => Promise<void>;
   onDeleteTemplate: (id: string) => Promise<void>;
   onInsertTemplate: (content: string) => void;
@@ -63,6 +79,8 @@ interface SidebarProps {
   onToggleCompareModel: (modelId: string) => void;
   customInstructions: CustomInstructionsSettings;
   memoryCount: number;
+  bookmarkCount: number;
+  onOpenBookmarks: () => void;
   onOpenMemoryBank: () => void;
   onOpenChatSettings: () => void;
   onOpenChatAnalytics: () => void;
@@ -110,6 +128,7 @@ export function Sidebar({
   onRenameChat,
   onDeleteChat,
   onTogglePinChat,
+  onUpdateChatTags,
   templates,
   onAddTemplate,
   onUpdateTemplate,
@@ -123,6 +142,8 @@ export function Sidebar({
   onToggleCompareModel,
   customInstructions,
   memoryCount,
+  bookmarkCount,
+  onOpenBookmarks,
   onOpenMemoryBank,
   onOpenChatSettings,
   onOpenChatAnalytics,
@@ -136,33 +157,54 @@ export function Sidebar({
 }: SidebarProps) {
   const [sidebarTab, setSidebarTab] = useState<'chats' | 'templates' | 'controls'>('chats');
   const [searchQuery, setSearchQuery] = useState('');
+  const [selectedChatTag, setSelectedChatTag] = useState<string | 'all'>('all');
+  const [selectedChatColor, setSelectedChatColor] = useState<TagColorId | 'all'>('all');
+  const [chatTagPickerId, setChatTagPickerId] = useState<string | null>(null);
   const [editingChatId, setEditingChatId] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState('');
 
   // Prompt Templates state
   const [templateQuery, setTemplateQuery] = useState('');
   const [templateCategory, setTemplateCategory] = useState<TemplateCategory | 'all'>('all');
+  const [tplTagFilter, setTplTagFilter] = useState<string | 'all'>('all');
   const [showTemplateForm, setShowTemplateForm] = useState(false);
   const [editingTemplateId, setEditingTemplateId] = useState<string | null>(null);
   const [tplTitle, setTplTitle] = useState('');
   const [tplCategory, setTplCategory] = useState<TemplateCategory>('general');
   const [tplContent, setTplContent] = useState('');
+  const [tplTags, setTplTags] = useState<TagItem[]>([]);
+  const [tplTagPickerOpen, setTplTagPickerOpen] = useState(false);
   const [savingTpl, setSavingTpl] = useState(false);
 
-  const filteredChats = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return chats;
-    return chats.filter(
-      (c) =>
-        c.title.toLowerCase().includes(q) ||
-        c.messages.some((m) => m.content?.toLowerCase().includes(q))
-    );
-  }, [chats, searchQuery]);
+  const workspaceTags = useMemo(() => collectWorkspaceTags(chats), [chats]);
 
-  const filteredTemplates = useMemo(
-    () => filterTemplates(templates, templateQuery, templateCategory),
-    [templates, templateQuery, templateCategory]
+  const filteredChats = useMemo(
+    () =>
+      filterChatsByTagAndQuery(
+        chats,
+        searchQuery,
+        selectedChatTag,
+        selectedChatColor
+      ),
+    [chats, searchQuery, selectedChatTag, selectedChatColor]
   );
+
+  const templateTagsInUse = useMemo(() => {
+    const all: TagItem[] = [];
+    for (const tpl of templates) {
+      if (tpl.tags?.length) all.push(...tpl.tags);
+    }
+    return sanitizeTags(all, 16);
+  }, [templates]);
+
+  const filteredTemplates = useMemo(() => {
+    const base = filterTemplates(templates, templateQuery, templateCategory);
+    if (tplTagFilter === 'all') return base;
+    const key = tplTagFilter.toLowerCase();
+    return base.filter((t) =>
+      (t.tags || []).some((tag) => tag.label.toLowerCase() === key)
+    );
+  }, [templates, templateQuery, templateCategory, tplTagFilter]);
 
   const configuredKeysCount = healthStatus
     ? Object.values(healthStatus.keys).filter(Boolean).length
@@ -200,6 +242,8 @@ export function Sidebar({
     setTplTitle('');
     setTplCategory('general');
     setTplContent('');
+    setTplTags([]);
+    setTplTagPickerOpen(false);
     setShowTemplateForm(true);
   };
 
@@ -208,6 +252,8 @@ export function Sidebar({
     setTplTitle(tpl.title);
     setTplCategory(tpl.category);
     setTplContent(tpl.content);
+    setTplTags(sanitizeTags(tpl.tags));
+    setTplTagPickerOpen(false);
     setShowTemplateForm(true);
   };
 
@@ -221,18 +267,22 @@ export function Sidebar({
           title: tplTitle.trim(),
           content: tplContent.trim(),
           category: tplCategory,
+          tags: sanitizeTags(tplTags),
         });
       } else {
         await onAddTemplate({
           title: tplTitle.trim(),
           content: tplContent.trim(),
           category: tplCategory,
+          tags: sanitizeTags(tplTags),
         });
       }
       setShowTemplateForm(false);
       setEditingTemplateId(null);
       setTplTitle('');
       setTplContent('');
+      setTplTags([]);
+      setTplTagPickerOpen(false);
     } finally {
       setSavingTpl(false);
     }
@@ -339,14 +389,109 @@ export function Sidebar({
               />
             </div>
 
+            {(workspaceTags.length > 0 ||
+              selectedChatTag !== 'all' ||
+              selectedChatColor !== 'all') && (
+              <div className="space-y-1.5 pt-0.5">
+                <div className="flex items-center justify-between gap-1.5">
+                  <span className="text-[10px] font-medium uppercase tracking-wider text-slate-400">
+                    Filter by Tag & Color
+                  </span>
+                  {(selectedChatTag !== 'all' || selectedChatColor !== 'all') && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedChatTag('all');
+                        setSelectedChatColor('all');
+                      }}
+                      className="text-[10px] text-slate-300 hover:text-white underline underline-offset-2"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+
+                {/* Color filter dots */}
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <button
+                    type="button"
+                    aria-pressed={selectedChatColor === 'all' && selectedChatTag === 'all'}
+                    onClick={() => {
+                      setSelectedChatColor('all');
+                      setSelectedChatTag('all');
+                    }}
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-medium transition-all ${
+                      selectedChatColor === 'all' && selectedChatTag === 'all'
+                        ? 'liquid-glass-pill-active text-white'
+                        : 'liquid-glass-pill text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    All
+                  </button>
+                  {TAG_COLOR_LIST.map((swatch) => {
+                    const active = selectedChatColor === swatch.id;
+                    return (
+                      <button
+                        key={swatch.id}
+                        type="button"
+                        aria-pressed={active}
+                        aria-label={`Filter chats by ${swatch.label} color`}
+                        onClick={() =>
+                          setSelectedChatColor((prev) =>
+                            prev === swatch.id ? 'all' : swatch.id
+                          )
+                        }
+                        className={`w-4 h-4 rounded-full border transition-all flex items-center justify-center ${
+                          active
+                            ? 'border-white scale-115'
+                            : 'border-white/25 opacity-75 hover:opacity-100'
+                        }`}
+                        style={{
+                          backgroundColor: swatch.dotHex,
+                          boxShadow: active ? `0 0 8px ${swatch.dotHex}` : 'none',
+                        }}
+                      >
+                        {active && <Check className="w-2.5 h-2.5 text-slate-950 stroke-[3]" />}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Active Workspace Tag Pills */}
+                {workspaceTags.length > 0 && (
+                  <div className="flex flex-wrap gap-1">
+                    {workspaceTags.map((tag) => (
+                      <TagBadge
+                        key={tag.id}
+                        tag={tag}
+                        active={
+                          selectedChatTag !== 'all' &&
+                          selectedChatTag.toLowerCase() === tag.label.toLowerCase()
+                        }
+                        onClick={() =>
+                          setSelectedChatTag((prev) =>
+                            prev !== 'all' && prev.toLowerCase() === tag.label.toLowerCase()
+                              ? 'all'
+                              : tag.label
+                          )
+                        }
+                      />
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
             <div className="px-1 pt-1 flex items-center justify-between text-xs text-slate-400">
               <span>Recent Chats</span>
               <span className="font-mono tabular-nums">{filteredChats.length}</span>
             </div>
 
-                        {filteredChats.length === 0 ? (
+            {filteredChats.length === 0 ? (
               <p className="px-2 py-6 text-xs text-slate-500 text-center">
-                {searchQuery ? 'No matching chats found.' : 'Start a conversation to save it here.'}
+                {searchQuery || selectedChatTag !== 'all' || selectedChatColor !== 'all'
+                  ? 'No matching chats found.'
+                  : 'Start a conversation to save it here.'}
               </p>
             ) : (
               <div className="space-y-3">
@@ -357,87 +502,174 @@ export function Sidebar({
                   const renderChatRow = (chat: ChatThread) => {
                     const isActive = chat.id === activeChatId;
                     const isEditing = editingChatId === chat.id;
+                    const isTagPickerOpen = chatTagPickerId === chat.id;
+                    const combinedTags = getCombinedChatTags(chat);
+                    const primaryColor = combinedTags[0]
+                      ? getTagColorStyle(combinedTags[0].color)
+                      : null;
+                    const chatBookmarkCount = (chat.messages || []).filter(
+                      (m) => m.bookmarked
+                    ).length;
 
                     return (
-                      <div
-                        key={chat.id}
-                        className={`group flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 transition-all duration-200 border ${
-                          isActive
-                            ? 'bg-white/[0.1] border-white/[0.2] border-t-white/30 text-white shadow-[inset_0_1px_1px_rgba(255,255,255,0.18)]'
-                            : 'border-transparent text-slate-300 hover:bg-white/[0.06] hover:border-white/[0.1] hover:text-white'
-                        }`}
-                      >
-                        {isEditing ? (
-                          <form
-                            className="flex-1 flex items-center gap-1"
-                            onSubmit={(e) => {
-                              e.preventDefault();
-                              commitRename(chat.id);
-                            }}
-                          >
-                            <input
-                              type="text"
-                              value={editingTitle}
-                              onChange={(e) => setEditingTitle(e.target.value)}
-                              autoFocus
-                              aria-label={`Rename chat ${chat.title}`}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Escape') setEditingChatId(null);
+                      <div key={chat.id} className="space-y-1">
+                        <div
+                          style={
+                            primaryColor
+                              ? {
+                                  borderLeftWidth: '3px',
+                                  borderLeftColor: primaryColor.dotHex,
+                                }
+                              : undefined
+                          }
+                          className={`group rounded-xl px-2.5 py-1.5 transition-all duration-200 border ${
+                            isActive
+                              ? 'bg-white/[0.1] border-white/[0.2] border-t-white/30 text-white shadow-[inset_0_1px_1px_rgba(255,255,255,0.18)]'
+                              : 'border-transparent text-slate-300 hover:bg-white/[0.06] hover:border-white/[0.1] hover:text-white'
+                          }`}
+                        >
+                          {isEditing ? (
+                            <form
+                              className="flex items-center gap-1"
+                              onSubmit={(e) => {
+                                e.preventDefault();
+                                commitRename(chat.id);
                               }}
-                              className="flex-1 min-w-0 px-2 py-1 text-xs rounded bg-[#0B0D11] border border-blue-500 text-white focus:outline-none"
-                            />
-                            <button
-                              type="submit"
-                              aria-label={`Save title for ${chat.title}`}
-                              className="p-1 text-emerald-400 hover:text-emerald-300"
                             >
-                              <Check className="w-3.5 h-3.5" />
-                            </button>
-                          </form>
-                        ) : (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                onSelectChat(chat.id);
-                                onClose();
-                              }}
-                              className="flex-1 min-w-0 flex items-center gap-2 text-left py-1 text-xs"
-                            >
-                              <MessageSquare className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                              <span className="truncate">{chat.title}</span>
-                            </button>
-                            <div className="flex items-center gap-0.5 opacity-90 lg:opacity-0 lg:group-hover:opacity-100 focus-within:opacity-100 transition-opacity shrink-0">
+                              <input
+                                type="text"
+                                value={editingTitle}
+                                onChange={(e) => setEditingTitle(e.target.value)}
+                                autoFocus
+                                aria-label={`Rename chat ${chat.title}`}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Escape') setEditingChatId(null);
+                                }}
+                                className="flex-1 min-w-0 px-2 py-1 text-xs rounded bg-[#0B0D11] border border-blue-500 text-white focus:outline-none"
+                              />
                               <button
-                                type="button"
-                                onClick={() => onTogglePinChat(chat.id)}
-                                aria-label={chat.pinned ? `Unpin '${chat.title}'` : `Pin '${chat.title}'`}
-                                className={`p-1 rounded transition-colors ${
-                                  chat.pinned
-                                    ? 'text-blue-400 bg-blue-500/10'
-                                    : 'text-slate-400 hover:text-white hover:bg-white/10'
-                                }`}
+                                type="submit"
+                                aria-label={`Save title for ${chat.title}`}
+                                className="p-1 text-emerald-400 hover:text-emerald-300"
                               >
-                                <Pin className="w-3 h-3" />
+                                <Check className="w-3.5 h-3.5" />
                               </button>
-                              <button
-                                type="button"
-                                onClick={() => startRename(chat)}
-                                aria-label={`Rename '${chat.title}'`}
-                                className="p-1 rounded text-slate-400 hover:text-white hover:bg-white/10"
-                              >
-                                <Pencil className="w-3 h-3" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => onDeleteChat(chat.id)}
-                                aria-label={`Delete '${chat.title}'`}
-                                className="p-1 rounded text-slate-400 hover:text-red-400 hover:bg-white/10"
-                              >
-                                <Trash2 className="w-3 h-3" />
-                              </button>
+                            </form>
+                          ) : (
+                            <div className="space-y-1">
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    onSelectChat(chat.id);
+                                    onClose();
+                                  }}
+                                  className="flex-1 min-w-0 flex items-center gap-2 text-left py-1 text-xs"
+                                >
+                                  <MessageSquare className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                                  <span className="truncate">{chat.title}</span>
+                                  {chatBookmarkCount > 0 && (
+                                    <span
+                                      title={`${chatBookmarkCount} bookmarked message${chatBookmarkCount === 1 ? '' : 's'}`}
+                                      className="inline-flex items-center gap-0.5 text-[10px] font-mono text-slate-300 shrink-0"
+                                    >
+                                      <Bookmark
+                                        className="w-2.5 h-2.5 fill-current"
+                                        style={{ color: 'var(--glass-accent)' }}
+                                      />
+                                      <span>{chatBookmarkCount}</span>
+                                    </span>
+                                  )}
+                                </button>
+                                <div
+                                  className={`flex items-center gap-0.5 transition-opacity shrink-0 ${
+                                    isTagPickerOpen
+                                      ? 'opacity-100'
+                                      : 'opacity-90 lg:opacity-0 lg:group-hover:opacity-100 focus-within:opacity-100'
+                                  }`}
+                                >
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setChatTagPickerId((prev) =>
+                                        prev === chat.id ? null : chat.id
+                                      )
+                                    }
+                                    aria-expanded={isTagPickerOpen}
+                                    aria-label={`Tag '${chat.title}'`}
+                                    className={`p-1 rounded transition-colors ${
+                                      (chat.tags?.length || 0) > 0 || isTagPickerOpen
+                                        ? 'text-white bg-white/10'
+                                        : 'text-slate-400 hover:text-white hover:bg-white/10'
+                                    }`}
+                                  >
+                                    <Tag
+                                      className="w-3 h-3"
+                                      style={
+                                        (chat.tags?.length || 0) > 0
+                                          ? { color: 'var(--glass-accent)' }
+                                          : undefined
+                                      }
+                                    />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => onTogglePinChat(chat.id)}
+                                    aria-label={
+                                      chat.pinned ? `Unpin '${chat.title}'` : `Pin '${chat.title}'`
+                                    }
+                                    className={`p-1 rounded transition-colors ${
+                                      chat.pinned
+                                        ? 'text-blue-400 bg-blue-500/10'
+                                        : 'text-slate-400 hover:text-white hover:bg-white/10'
+                                    }`}
+                                  >
+                                    <Pin className="w-3 h-3" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => startRename(chat)}
+                                    aria-label={`Rename '${chat.title}'`}
+                                    className="p-1 rounded text-slate-400 hover:text-white hover:bg-white/10"
+                                  >
+                                    <Pencil className="w-3 h-3" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => onDeleteChat(chat.id)}
+                                    aria-label={`Delete '${chat.title}'`}
+                                    className="p-1 rounded text-slate-400 hover:text-red-400 hover:bg-white/10"
+                                  >
+                                    <Trash2 className="w-3 h-3" />
+                                  </button>
+                                </div>
+                              </div>
+
+                              {combinedTags.length > 0 && (
+                                <div className="flex flex-wrap items-center gap-1 pl-5 pb-0.5">
+                                  {combinedTags.slice(0, 3).map((tag) => (
+                                    <TagBadge key={tag.id} tag={tag} />
+                                  ))}
+                                  {combinedTags.length > 3 && (
+                                    <span className="text-[10px] font-mono text-slate-400 px-1">
+                                      +{combinedTags.length - 3}
+                                    </span>
+                                  )}
+                                </div>
+                              )}
                             </div>
-                          </>
+                          )}
+                        </div>
+
+                        {isTagPickerOpen && (
+                          <TagPickerPopover
+                            inline
+                            tags={chat.tags || []}
+                            maxTags={10}
+                            title="Chat Tags"
+                            onChange={(nextTags) => onUpdateChatTags(chat.id, nextTags)}
+                            onClose={() => setChatTagPickerId(null)}
+                          />
                         )}
                       </div>
                     );
@@ -517,6 +749,40 @@ export function Sidebar({
               })}
             </div>
 
+            {templateTagsInUse.length > 0 && (
+              <div className="flex flex-wrap gap-1 pt-0.5">
+                <button
+                  type="button"
+                  aria-pressed={tplTagFilter === 'all'}
+                  onClick={() => setTplTagFilter('all')}
+                  className={`px-2 py-0.5 text-[10px] font-medium rounded-full transition-all ${
+                    tplTagFilter === 'all'
+                      ? 'liquid-glass-pill-active text-white'
+                      : 'liquid-glass-pill text-slate-300 hover:text-white'
+                  }`}
+                >
+                  All Tags
+                </button>
+                {templateTagsInUse.map((tag) => (
+                  <TagBadge
+                    key={tag.id}
+                    tag={tag}
+                    active={
+                      tplTagFilter !== 'all' &&
+                      tplTagFilter.toLowerCase() === tag.label.toLowerCase()
+                    }
+                    onClick={() =>
+                      setTplTagFilter((prev) =>
+                        prev !== 'all' && prev.toLowerCase() === tag.label.toLowerCase()
+                          ? 'all'
+                          : tag.label
+                      )
+                    }
+                  />
+                ))}
+              </div>
+            )}
+
             {showTemplateForm && (
               <form
                 onSubmit={handleSaveTemplate}
@@ -566,6 +832,39 @@ export function Sidebar({
                   aria-label="Template prompt snippet"
                   className="w-full px-2.5 py-1.5 text-xs rounded-xl bg-black/30 border border-white/[0.12] text-white placeholder:text-slate-500 focus:outline-none focus:border-white/30 resize-none"
                 />
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] text-slate-400">Color Tags</span>
+                    <button
+                      type="button"
+                      onClick={() => setTplTagPickerOpen((prev) => !prev)}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full liquid-glass-pill text-[10px] font-medium text-white"
+                    >
+                      <Tag className="w-2.5 h-2.5" style={{ color: 'var(--glass-accent)' }} />
+                      <span>{tplTagPickerOpen ? 'Done' : 'Add Tags'}</span>
+                    </button>
+                  </div>
+                  {tplTags.length > 0 && (
+                    <div className="flex flex-wrap gap-1">
+                      {tplTags.map((tag) => (
+                        <TagBadge
+                          key={tag.id}
+                          tag={tag}
+                          onRemove={() => setTplTags((prev) => removeTagFromList(prev, tag.label))}
+                        />
+                      ))}
+                    </div>
+                  )}
+                  {tplTagPickerOpen && (
+                    <TagPickerPopover
+                      inline
+                      tags={tplTags}
+                      title="Template Tags"
+                      onChange={setTplTags}
+                      onClose={() => setTplTagPickerOpen(false)}
+                    />
+                  )}
+                </div>
                 <button
                   type="submit"
                   disabled={!tplTitle.trim() || !tplContent.trim() || savingTpl}
@@ -580,59 +879,79 @@ export function Sidebar({
               <div className="px-2 py-8 text-center space-y-2">
                 <Bookmark className="w-6 h-6 text-slate-600 mx-auto" />
                 <p className="text-xs text-slate-400">
-                  {templateQuery || templateCategory !== 'all'
+                  {templateQuery || templateCategory !== 'all' || tplTagFilter !== 'all'
                     ? 'No templates match your filter.'
                     : 'Save reusable prompts to insert them in one click.'}
                 </p>
               </div>
             ) : (
               <div className="space-y-2">
-                {filteredTemplates.map((tpl) => (
-                  <div
-                    key={tpl.id}
-                    className="rounded-2xl liquid-glass p-3 space-y-2"
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <p className="text-xs font-semibold text-white truncate">{tpl.title}</p>
-                        <p className="text-[11px] text-slate-400 capitalize">{tpl.category}</p>
-                      </div>
-                      <div className="flex items-center gap-0.5 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => openEditTemplateForm(tpl)}
-                          aria-label={`Edit template '${tpl.title}'`}
-                          className="p-1 rounded text-slate-400 hover:text-white hover:bg-white/10"
-                        >
-                          <Pencil className="w-3 h-3" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onDeleteTemplate(tpl.id)}
-                          aria-label={`Delete template '${tpl.title}'`}
-                          className="p-1 rounded text-slate-400 hover:text-red-400 hover:bg-white/10"
-                        >
-                          <Trash2 className="w-3 h-3" />
-                        </button>
-                      </div>
-                    </div>
-                    <p className="text-xs text-slate-300 line-clamp-2 leading-relaxed">
-                      {tpl.content}
-                    </p>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onInsertTemplate(tpl.content);
-                        onClose();
-                      }}
-                      aria-label={`Insert template '${tpl.title}'`}
-                      className="w-full inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-full liquid-glass-pill text-xs font-medium text-white whitespace-nowrap"
+                {filteredTemplates.map((tpl) => {
+                  const tplPrimary = tpl.tags?.[0]
+                    ? getTagColorStyle(tpl.tags[0].color)
+                    : null;
+                  return (
+                    <div
+                      key={tpl.id}
+                      style={
+                        tplPrimary
+                          ? {
+                              borderLeftWidth: '3px',
+                              borderLeftColor: tplPrimary.dotHex,
+                            }
+                          : undefined
+                      }
+                      className="rounded-2xl liquid-glass p-3 space-y-2"
                     >
-                      <ArrowUpRight className="w-3.5 h-3.5" style={{ color: 'var(--glass-accent)' }} />
-                      <span>Insert into Prompt</span>
-                    </button>
-                  </div>
-                ))}
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold text-white truncate">{tpl.title}</p>
+                          <p className="text-[11px] text-slate-400 capitalize">{tpl.category}</p>
+                        </div>
+                        <div className="flex items-center gap-0.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => openEditTemplateForm(tpl)}
+                            aria-label={`Edit template '${tpl.title}'`}
+                            className="p-1 rounded text-slate-400 hover:text-white hover:bg-white/10"
+                          >
+                            <Pencil className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onDeleteTemplate(tpl.id)}
+                            aria-label={`Delete template '${tpl.title}'`}
+                            className="p-1 rounded text-slate-400 hover:text-red-400 hover:bg-white/10"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        </div>
+                      </div>
+                      {tpl.tags && tpl.tags.length > 0 && (
+                        <div className="flex flex-wrap gap-1">
+                          {tpl.tags.map((tag) => (
+                            <TagBadge key={tag.id} tag={tag} />
+                          ))}
+                        </div>
+                      )}
+                      <p className="text-xs text-slate-300 line-clamp-2 leading-relaxed">
+                        {tpl.content}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onInsertTemplate(tpl.content);
+                          onClose();
+                        }}
+                        aria-label={`Insert template '${tpl.title}'`}
+                        className="w-full inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-full liquid-glass-pill text-xs font-medium text-white whitespace-nowrap"
+                      >
+                        <ArrowUpRight className="w-3.5 h-3.5" style={{ color: 'var(--glass-accent)' }} />
+                        <span>Insert into Prompt</span>
+                      </button>
+                    </div>
+                  );
+                })}
               </div>
             )}
           </>
@@ -764,6 +1083,21 @@ export function Sidebar({
 
       {/* Bottom Workspace Utilities & Account */}
       <div className="shrink-0 p-3 border-t border-white/[0.1] space-y-1 bg-white/[0.02]">
+        <button
+          type="button"
+          onClick={() => {
+            onOpenBookmarks();
+            onClose();
+          }}
+          className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-xs font-medium text-slate-200 hover:text-white hover:bg-white/5 transition-colors"
+        >
+          <span className="flex items-center gap-2">
+            <Bookmark className="w-4 h-4" style={{ color: 'var(--glass-accent)' }} />
+            <span>Bookmarks & Tags</span>
+          </span>
+          <span className="font-mono tabular-nums text-slate-400">{bookmarkCount}</span>
+        </button>
+
         <button
           type="button"
           onClick={() => {

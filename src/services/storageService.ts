@@ -20,8 +20,10 @@ import type {
   MemoryCategory,
   MemoryItem,
   PromptTemplate,
+  TagItem,
   TemplateCategory,
 } from '../types';
+import { sanitizeTags } from '../utils/tags';
 
 const LOCAL_CHATS_KEY = 'splendid_ai_chats_v1';
 const LOCAL_MEMORIES_KEY = 'splendid_ai_memories_v1';
@@ -104,6 +106,8 @@ function sanitizeMessagesForFirestore(messages: ChatMessage[]): Record<string, u
         .map((f) => f.trim().slice(0, 140));
     }
     if (msg.error) clean.error = msg.error;
+    if (typeof msg.bookmarked === 'boolean') clean.bookmarked = msg.bookmarked;
+    if (msg.tags?.length) clean.tags = sanitizeTags(msg.tags);
     return clean;
   });
 }
@@ -180,6 +184,7 @@ export function subscribeChats(
             title: data.title || 'Untitled Chat',
             messages: Array.isArray(data.messages) ? data.messages : [],
             pinned: Boolean(data.pinned),
+            tags: sanitizeTags(data.tags, 10),
             createdAt: toMillis(data.createdAt),
             updatedAt: toMillis(data.updatedAt),
           };
@@ -243,11 +248,14 @@ export async function createChatRecord(
 
   const path = `users/${uid}/chats/${chat.id}`;
   try {
+    const cleanTags = sanitizeTags(chat.tags, 10);
     await setDoc(doc(db, path), {
       id: chat.id,
       userId: uid,
       title: (chat.title || 'New Chat').slice(0, 200),
       messages: sanitizeMessagesForFirestore(chat.messages),
+      ...(typeof chat.pinned === 'boolean' ? { pinned: chat.pinned } : {}),
+      ...(cleanTags.length > 0 ? { tags: cleanTags } : {}),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -259,7 +267,7 @@ export async function createChatRecord(
 export async function updateChatRecord(
   uid: string | null,
   chatId: string,
-  updates: { title?: string; messages?: ChatMessage[]; pinned?: boolean }
+  updates: { title?: string; messages?: ChatMessage[]; pinned?: boolean; tags?: TagItem[] }
 ): Promise<void> {
   if (!uid || !db) {
     const chats = loadLocalChats();
@@ -271,6 +279,7 @@ export async function updateChatRecord(
               ...(updates.title !== undefined ? { title: updates.title.slice(0, 200) } : {}),
               ...(updates.messages !== undefined ? { messages: updates.messages } : {}),
               ...(updates.pinned !== undefined ? { pinned: Boolean(updates.pinned) } : {}),
+              ...(updates.tags !== undefined ? { tags: sanitizeTags(updates.tags, 10) } : {}),
               updatedAt: Date.now(),
             }
           : c
@@ -295,6 +304,9 @@ export async function updateChatRecord(
   }
   if (updates.pinned !== undefined) {
     payload.pinned = Boolean(updates.pinned);
+  }
+  if (updates.tags !== undefined) {
+    payload.tags = sanitizeTags(updates.tags, 10);
   }
 
   try {
@@ -504,6 +516,7 @@ export function subscribeTemplates(
           title: data.title || 'Untitled Template',
           content: data.content || '',
           category: (data.category || 'general') as TemplateCategory,
+          tags: sanitizeTags(data.tags, 10),
           createdAt: toMillis(data.createdAt),
           updatedAt: toMillis(data.updatedAt),
         };
@@ -518,12 +531,13 @@ export function subscribeTemplates(
 
 export async function addTemplateRecord(
   uid: string | null,
-  item: { title: string; content: string; category: TemplateCategory }
+  item: { title: string; content: string; category: TemplateCategory; tags?: TagItem[] }
 ): Promise<PromptTemplate> {
   const id = createId('tpl');
   const now = Date.now();
   const cleanTitle = item.title.trim().slice(0, 120);
   const cleanContent = item.content.trim().slice(0, 4000);
+  const cleanTags = sanitizeTags(item.tags, 10);
 
   const record: PromptTemplate = {
     id,
@@ -531,6 +545,7 @@ export async function addTemplateRecord(
     title: cleanTitle,
     content: cleanContent,
     category: item.category,
+    ...(cleanTags.length > 0 ? { tags: cleanTags } : {}),
     createdAt: now,
     updatedAt: now,
   };
@@ -549,6 +564,7 @@ export async function addTemplateRecord(
       title: cleanTitle,
       content: cleanContent,
       category: item.category,
+      ...(cleanTags.length > 0 ? { tags: cleanTags } : {}),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -561,10 +577,11 @@ export async function addTemplateRecord(
 export async function updateTemplateRecord(
   uid: string | null,
   templateId: string,
-  updates: { title: string; content: string; category: TemplateCategory }
+  updates: { title: string; content: string; category: TemplateCategory; tags?: TagItem[] }
 ): Promise<void> {
   const cleanTitle = updates.title.trim().slice(0, 120);
   const cleanContent = updates.content.trim().slice(0, 4000);
+  const cleanTags = updates.tags !== undefined ? sanitizeTags(updates.tags, 10) : undefined;
 
   if (!uid || !db) {
     const updated = loadLocalTemplates().map((t) =>
@@ -574,6 +591,7 @@ export async function updateTemplateRecord(
             title: cleanTitle,
             content: cleanContent,
             category: updates.category,
+            ...(cleanTags !== undefined ? { tags: cleanTags } : {}),
             updatedAt: Date.now(),
           }
         : t
@@ -588,6 +606,7 @@ export async function updateTemplateRecord(
       title: cleanTitle,
       content: cleanContent,
       category: updates.category,
+      ...(cleanTags !== undefined ? { tags: cleanTags } : {}),
       updatedAt: serverTimestamp(),
     });
   } catch (err) {
@@ -765,6 +784,7 @@ export async function importBackupData(
       title: tpl.title,
       content: tpl.content,
       category: tpl.category,
+      ...(tpl.tags?.length ? { tags: tpl.tags } : {}),
     });
   }
 

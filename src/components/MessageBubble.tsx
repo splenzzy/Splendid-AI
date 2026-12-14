@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
+  Bookmark,
   Check,
   ChevronDown,
   ChevronUp,
@@ -14,16 +15,20 @@ import {
   Image as ImageIcon,
   Pencil,
   RotateCcw,
+  Tag,
   Volume2,
   VolumeX,
 } from 'lucide-react';
 import { motion } from 'motion/react';
 import { buildFollowUpSuggestions } from '../../api/_lib/routing.js';
-import type { ChatMessage } from '../types';
+import type { ChatMessage, TagItem } from '../types';
 import { extractArtifactFromMarkdown, type CodeArtifact } from '../utils/artifacts';
 import { getNextStreamIndex } from '../utils/streamText';
+import { getTagColorStyle, removeTagFromList } from '../utils/tags';
 import { AppLogo } from './AppLogo';
 import { MarkdownRenderer } from './MarkdownRenderer';
+import { TagBadge } from './TagBadge';
+import { TagPickerPopover } from './TagPickerPopover';
 
 const MESSAGE_INITIAL = {
   opacity: 0,
@@ -51,12 +56,15 @@ const MESSAGE_TRANSITION = {
 interface MessageBubbleProps {
   message: ChatMessage;
   isLatestAssistant?: boolean;
+  isHighlighted?: boolean;
   isSpeaking: boolean;
   isStreaming?: boolean;
   onStreamComplete?: (messageId: string) => void;
   onToggleSpeak: (messageId: string, text: string) => void;
   onRegenerate?: (messageId: string) => void;
   onEditMessage?: (messageId: string, newContent: string) => void;
+  onToggleBookmark?: (messageId: string) => void;
+  onUpdateTags?: (messageId: string, tags: TagItem[]) => void;
   onOpenArtifact?: (artifact: CodeArtifact) => void;
   onSelectFollowUp?: (prompt: string) => void;
   disableActions?: boolean;
@@ -73,12 +81,15 @@ function getHostname(url: string): string {
 export function MessageBubble({
   message,
   isLatestAssistant = false,
+  isHighlighted = false,
   isSpeaking,
   isStreaming = false,
   onStreamComplete,
   onToggleSpeak,
   onRegenerate,
   onEditMessage,
+  onToggleBookmark,
+  onUpdateTags,
   onOpenArtifact,
   onSelectFollowUp,
   disableActions = false,
@@ -89,6 +100,10 @@ export function MessageBubble({
   const [downloading, setDownloading] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
   const [editDraft, setEditDraft] = useState(message.content || '');
+  const [tagPickerOpen, setTagPickerOpen] = useState(false);
+
+  const messageTags = message.tags || [];
+  const primaryTagColor = messageTags[0] ? getTagColorStyle(messageTags[0].color) : null;
 
   const fullText = message.content || '';
   const [streamCursor, setStreamCursor] = useState<number>(() =>
@@ -230,13 +245,25 @@ export function MessageBubble({
   if (message.role === 'user') {
     return (
       <motion.div
+        id={`msg-${message.id}`}
         initial={MESSAGE_INITIAL}
         animate={MESSAGE_ANIMATE}
         transition={MESSAGE_TRANSITION}
         style={{ transformOrigin: 'bottom right' }}
-        className="group flex flex-col items-end gap-1.5"
+        className={`group flex flex-col items-end gap-1.5 rounded-2xl transition-all duration-500 ${
+          isHighlighted ? 'ring-2 ring-white/40 bg-white/[0.04] p-2 -m-2' : ''
+        }`}
       >
         <div
+          style={
+            primaryTagColor
+              ? {
+                  borderRightWidth: '3px',
+                  borderRightColor: primaryTagColor.dotHex,
+                  boxShadow: `0 14px 36px -14px ${primaryTagColor.glowRgba}`,
+                }
+              : undefined
+          }
           className={`${
             isEditing ? 'w-full max-w-2xl' : 'max-w-2xl'
           } rounded-2xl liquid-glass px-4 py-2.5 space-y-2.5`}
@@ -312,21 +339,104 @@ export function MessageBubble({
           )}
         </div>
 
-        {!isEditing && onEditMessage && (
-          <div className="opacity-80 sm:opacity-0 sm:group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
-            <button
-              type="button"
-              disabled={disableActions}
-              onClick={() => {
-                setEditDraft(message.content || '');
-                setIsEditing(true);
-              }}
-              aria-label="Edit prompt"
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] transition-colors disabled:opacity-40 whitespace-nowrap"
-            >
-              <Pencil className="w-3 h-3" />
-              <span>Edit</span>
-            </button>
+        {!isEditing && (messageTags.length > 0 || message.bookmarked) && (
+          <div className="flex flex-wrap items-center justify-end gap-1.5 max-w-2xl">
+            {message.bookmarked && (
+              <span
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium border border-white/20 bg-white/[0.08] text-white"
+              >
+                <Bookmark
+                  className="w-2.5 h-2.5 fill-current"
+                  style={{ color: 'var(--glass-accent)' }}
+                />
+                <span>Bookmarked</span>
+              </span>
+            )}
+            {messageTags.map((tag) => (
+              <TagBadge
+                key={tag.id}
+                tag={tag}
+                onRemove={
+                  onUpdateTags
+                    ? () => onUpdateTags(message.id, removeTagFromList(messageTags, tag.label))
+                    : undefined
+                }
+              />
+            ))}
+          </div>
+        )}
+
+        {!isEditing && (onEditMessage || onToggleBookmark || onUpdateTags) && (
+          <div
+            className={`flex items-center gap-1 transition-opacity ${
+              tagPickerOpen || message.bookmarked
+                ? 'opacity-100'
+                : 'opacity-80 sm:opacity-0 sm:group-hover:opacity-100 focus-within:opacity-100'
+            }`}
+          >
+            {onToggleBookmark && (
+              <button
+                type="button"
+                onClick={() => onToggleBookmark(message.id)}
+                aria-pressed={Boolean(message.bookmarked)}
+                aria-label={message.bookmarked ? 'Remove message bookmark' : 'Bookmark message'}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-full text-[11px] transition-colors whitespace-nowrap ${
+                  message.bookmarked
+                    ? 'text-white bg-white/[0.1] border border-white/20'
+                    : 'text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06]'
+                }`}
+              >
+                <Bookmark
+                  className={`w-3 h-3 ${message.bookmarked ? 'fill-current' : ''}`}
+                  style={message.bookmarked ? { color: 'var(--glass-accent)' } : undefined}
+                />
+                <span>{message.bookmarked ? 'Saved' : 'Bookmark'}</span>
+              </button>
+            )}
+
+            {onUpdateTags && (
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => setTagPickerOpen((prev) => !prev)}
+                  aria-expanded={tagPickerOpen}
+                  aria-label="Tag prompt message"
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-full text-[11px] text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] transition-colors whitespace-nowrap"
+                >
+                  <Tag
+                    className="w-3 h-3"
+                    style={messageTags.length > 0 ? { color: 'var(--glass-accent)' } : undefined}
+                  />
+                  <span>{messageTags.length > 0 ? `Tags (${messageTags.length})` : 'Tag'}</span>
+                </button>
+                {tagPickerOpen && (
+                  <TagPickerPopover
+                    tags={messageTags}
+                    align="right"
+                    placement="bottom"
+                    title="Message Tags"
+                    onChange={(nextTags) => onUpdateTags(message.id, nextTags)}
+                    onClose={() => setTagPickerOpen(false)}
+                  />
+                )}
+              </div>
+            )}
+
+            {onEditMessage && (
+              <button
+                type="button"
+                disabled={disableActions}
+                onClick={() => {
+                  setEditDraft(message.content || '');
+                  setIsEditing(true);
+                }}
+                aria-label="Edit prompt"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-full text-[11px] text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] transition-colors disabled:opacity-40 whitespace-nowrap"
+              >
+                <Pencil className="w-3 h-3" />
+                <span>Edit</span>
+              </button>
+            )}
           </div>
         )}
       </motion.div>
@@ -340,11 +450,14 @@ export function MessageBubble({
 
   return (
     <motion.div
+      id={`msg-${message.id}`}
       initial={MESSAGE_INITIAL}
       animate={MESSAGE_ANIMATE}
       transition={MESSAGE_TRANSITION}
       style={{ transformOrigin: 'bottom left' }}
-      className="group w-full flex items-start gap-3.5"
+      className={`group w-full flex items-start gap-3.5 rounded-2xl transition-all duration-500 ${
+        isHighlighted ? 'ring-2 ring-white/40 bg-white/[0.04] p-2.5 -m-2.5' : ''
+      }`}
     >
       {/* Exact Application Logo Avatar on Left */}
       <div className="relative mt-0.5 shrink-0 hidden sm:block">
@@ -352,7 +465,17 @@ export function MessageBubble({
       </div>
 
       {/* Borderless Canvas Content */}
-      <div className="flex-1 min-w-0 space-y-3">
+      <div
+        className="flex-1 min-w-0 space-y-3"
+        style={
+          primaryTagColor
+            ? {
+                borderLeft: `2px solid ${primaryTagColor.dotHex}`,
+                paddingLeft: '0.85rem',
+              }
+            : undefined
+        }
+      >
         {/* Source Citation Pills above AI Response */}
         {message.citations && message.citations.length > 0 && (
           <div className="space-y-1.5">
@@ -568,9 +691,9 @@ export function MessageBubble({
           </div>
         )}
 
-        {/* Sleek Model Pill Tag + Compact Actions Underneath */}
+        {/* Sleek Model Pill Tag + Color Tags + Compact Actions Underneath */}
         <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
             <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full liquid-glass-pill text-[11px] text-zinc-400">
               <span className="text-zinc-200 font-medium">
                 {message.modelLabel || 'SPLENDID AI'}
@@ -594,9 +717,37 @@ export function MessageBubble({
                 </>
               )}
             </span>
+
+            {message.bookmarked && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium border border-white/20 bg-white/[0.08] text-white">
+                <Bookmark
+                  className="w-2.5 h-2.5 fill-current"
+                  style={{ color: 'var(--glass-accent)' }}
+                />
+                <span>Bookmarked</span>
+              </span>
+            )}
+
+            {messageTags.map((tag) => (
+              <TagBadge
+                key={tag.id}
+                tag={tag}
+                onRemove={
+                  onUpdateTags
+                    ? () => onUpdateTags(message.id, removeTagFromList(messageTags, tag.label))
+                    : undefined
+                }
+              />
+            ))}
           </div>
 
-          <div className="flex items-center gap-1 opacity-85 sm:opacity-65 sm:group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
+          <div
+            className={`flex flex-wrap items-center gap-1 transition-opacity ${
+              tagPickerOpen || message.bookmarked
+                ? 'opacity-100'
+                : 'opacity-85 sm:opacity-65 sm:group-hover:opacity-100 focus-within:opacity-100'
+            }`}
+          >
             <button
               type="button"
               onClick={handleCopyMessage}
@@ -626,6 +777,54 @@ export function MessageBubble({
                   </>
                 )}
               </button>
+            )}
+
+            {onToggleBookmark && (
+              <button
+                type="button"
+                onClick={() => onToggleBookmark(message.id)}
+                aria-pressed={Boolean(message.bookmarked)}
+                aria-label={message.bookmarked ? 'Remove message bookmark' : 'Bookmark message'}
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] transition-colors whitespace-nowrap shrink-0 ${
+                  message.bookmarked
+                    ? 'text-white bg-white/[0.1] border border-white/20'
+                    : 'text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.1]'
+                }`}
+              >
+                <Bookmark
+                  className={`w-3 h-3 ${message.bookmarked ? 'fill-current' : ''}`}
+                  style={message.bookmarked ? { color: 'var(--glass-accent)' } : undefined}
+                />
+                <span>{message.bookmarked ? 'Saved' : 'Bookmark'}</span>
+              </button>
+            )}
+
+            {onUpdateTags && (
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => setTagPickerOpen((prev) => !prev)}
+                  aria-expanded={tagPickerOpen}
+                  aria-label="Tag response message"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.1] transition-colors whitespace-nowrap shrink-0"
+                >
+                  <Tag
+                    className="w-3 h-3"
+                    style={messageTags.length > 0 ? { color: 'var(--glass-accent)' } : undefined}
+                  />
+                  <span>{messageTags.length > 0 ? `Tags (${messageTags.length})` : 'Tag'}</span>
+                </button>
+                {tagPickerOpen && (
+                  <TagPickerPopover
+                    tags={messageTags}
+                    align="right"
+                    placement="bottom"
+                    title="Message Tags"
+                    onChange={(nextTags) => onUpdateTags(message.id, nextTags)}
+                    onClose={() => setTagPickerOpen(false)}
+                  />
+                )}
+              </div>
             )}
 
             {onRegenerate && (
