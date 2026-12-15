@@ -3,14 +3,15 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocs,
   limit,
   onSnapshot,
-  orderBy,
   query,
   serverTimestamp,
   setDoc,
   Timestamp,
   updateDoc,
+  where,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../firebase.js';
 import type {
@@ -112,18 +113,79 @@ function sanitizeMessagesForFirestore(messages: ChatMessage[]): Record<string, u
   });
 }
 
+function sortChatsList(list: ChatThread[]): ChatThread[] {
+  return [...list].sort((a, b) => {
+    if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
+    return (b.updatedAt || 0) - (a.updatedAt || 0);
+  });
+}
+
+const LAST_UID_KEY = 'splendid_ai_last_uid_v1';
+
+export function saveLastSignedInUid(uid: string | null): void {
+  try {
+    if (uid) {
+      localStorage.setItem(LAST_UID_KEY, uid);
+    } else {
+      localStorage.removeItem(LAST_UID_KEY);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function loadLastSignedInUid(): string | null {
+  try {
+    return localStorage.getItem(LAST_UID_KEY) || null;
+  } catch {
+    return null;
+  }
+}
+
+function userChatsMirrorKey(uid: string): string {
+  return `${LOCAL_CHATS_KEY}_user_${uid}`;
+}
+
+function loadUserChatsMirror(uid: string): ChatThread[] {
+  try {
+    const raw = localStorage.getItem(userChatsMirrorKey(uid));
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? sortChatsList(parsed) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveUserChatsMirror(uid: string, chats: ChatThread[]): void {
+  try {
+    localStorage.setItem(userChatsMirrorKey(uid), JSON.stringify(sortChatsList(chats).slice(0, 100)));
+  } catch {
+    // Ignore storage quota overflow
+  }
+}
+
+export function loadInitialCachedChats(): ChatThread[] {
+  const lastUid = loadLastSignedInUid();
+  if (lastUid) {
+    const mirror = loadUserChatsMirror(lastUid);
+    if (mirror.length > 0) return mirror;
+  }
+  return loadLocalChats();
+}
+
+function sanitizeFirestoreId(id: string, prefix = 'chat'): string {
+  const cleaned = String(id || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
+  return cleaned || createId(prefix);
+}
+
 // ---------- LocalStorage Helpers ----------
 export function loadLocalChats(): ChatThread[] {
   try {
     const raw = localStorage.getItem(LOCAL_CHATS_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed)
-      ? parsed.sort((a, b) => {
-          if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
-          return (b.updatedAt || 0) - (a.updatedAt || 0);
-        })
-      : [];
+    return Array.isArray(parsed) ? sortChatsList(parsed) : [];
   } catch {
     return [];
   }
@@ -131,7 +193,7 @@ export function loadLocalChats(): ChatThread[] {
 
 export function saveLocalChats(chats: ChatThread[]): void {
   try {
-    const trimmed = chats.slice(0, 50);
+    const trimmed = sortChatsList(chats).slice(0, 100);
     localStorage.setItem(LOCAL_CHATS_KEY, JSON.stringify(trimmed));
   } catch {
     // Ignore storage quota overflow
@@ -162,21 +224,28 @@ export function saveLocalMemories(memories: MemoryItem[]): void {
 // ---------- Firestore Subscriptions & CRUD ----------
 export function subscribeChats(
   uid: string | null,
-  onData: (chats: ChatThread[]) => void
+  onData: (chats: ChatThread[]) => void,
+  onSyncError?: (err: unknown) => void
 ): () => void {
   if (!uid || !db) {
     onData(loadLocalChats());
     return () => {};
   }
 
+  const mirror = loadUserChatsMirror(uid);
+  if (mirror.length > 0) {
+    onData(mirror);
+  }
+
   const path = `users/${uid}/chats`;
-  const q = query(collection(db, path), orderBy('updatedAt', 'desc'), limit(50));
+  // Equality filter on userId matches firestore.rules `allow list` without requiring a composite index
+  const q = query(collection(db, path), where('userId', '==', uid), limit(100));
 
   return onSnapshot(
     q,
     (snapshot) => {
-      const chats: ChatThread[] = snapshot.docs
-        .map((d) => {
+      const chats: ChatThread[] = sortChatsList(
+        snapshot.docs.map((d) => {
           const data = d.data();
           return {
             id: data.id || d.id,
@@ -189,13 +258,17 @@ export function subscribeChats(
             updatedAt: toMillis(data.updatedAt),
           };
         })
-        .sort((a, b) => {
-          if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
-          return (b.updatedAt || 0) - (a.updatedAt || 0);
-        });
+      );
+
+      // Avoid wiping cached mirror with an empty cache-only snapshot while offline
+      if (snapshot.metadata.fromCache && chats.length === 0 && mirror.length > 0) {
+        return;
+      }
+      saveUserChatsMirror(uid, chats);
       onData(chats);
     },
     (err) => {
+      onSyncError?.(err);
       handleFirestoreError(err, OperationType.LIST, path);
     }
   );
@@ -211,23 +284,25 @@ export function subscribeMemories(
   }
 
   const path = `users/${uid}/memories`;
-  const q = query(collection(db, path), orderBy('updatedAt', 'desc'), limit(100));
+  const q = query(collection(db, path), where('userId', '==', uid), limit(100));
 
   return onSnapshot(
     q,
     (snapshot) => {
-      const items: MemoryItem[] = snapshot.docs.map((d) => {
-        const data = d.data();
-        return {
-          id: data.id || d.id,
-          userId: data.userId || uid,
-          content: data.content || '',
-          category: (data.category || 'fact') as MemoryCategory,
-          source: (data.source || 'auto') as 'auto' | 'manual',
-          createdAt: toMillis(data.createdAt),
-          updatedAt: toMillis(data.updatedAt),
-        };
-      });
+      const items: MemoryItem[] = snapshot.docs
+        .map((d) => {
+          const data = d.data();
+          return {
+            id: data.id || d.id,
+            userId: data.userId || uid,
+            content: data.content || '',
+            category: (data.category || 'fact') as MemoryCategory,
+            source: (data.source || 'auto') as 'auto' | 'manual',
+            createdAt: toMillis(data.createdAt),
+            updatedAt: toMillis(data.updatedAt),
+          };
+        })
+        .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
       onData(items);
     },
     (err) => {
@@ -246,13 +321,17 @@ export async function createChatRecord(
     return;
   }
 
-  const path = `users/${uid}/chats/${chat.id}`;
+  const safeId = sanitizeFirestoreId(chat.id, 'chat');
+  const existingMirror = loadUserChatsMirror(uid).filter((c) => c.id !== safeId);
+  saveUserChatsMirror(uid, [{ ...chat, id: safeId, userId: uid }, ...existingMirror]);
+
+  const path = `users/${uid}/chats/${safeId}`;
   try {
     const cleanTags = sanitizeTags(chat.tags, 10);
     await setDoc(doc(db, path), {
-      id: chat.id,
+      id: safeId,
       userId: uid,
-      title: (chat.title || 'New Chat').slice(0, 200),
+      title: (chat.title?.trim() || 'New Chat').slice(0, 200),
       messages: sanitizeMessagesForFirestore(chat.messages),
       ...(typeof chat.pinned === 'boolean' ? { pinned: chat.pinned } : {}),
       ...(cleanTags.length > 0 ? { tags: cleanTags } : {}),
@@ -283,16 +362,28 @@ export async function updateChatRecord(
               updatedAt: Date.now(),
             }
           : c
-      )
-      .sort((a, b) => {
-        if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
-        return b.updatedAt - a.updatedAt;
-      });
+      );
     saveLocalChats(updated);
     return;
   }
 
-  const path = `users/${uid}/chats/${chatId}`;
+  const safeId = sanitizeFirestoreId(chatId, 'chat');
+  const mirror = loadUserChatsMirror(uid);
+  const updatedMirror = mirror.map((c) =>
+    c.id === safeId
+      ? {
+          ...c,
+          ...(updates.title !== undefined ? { title: updates.title.slice(0, 200) } : {}),
+          ...(updates.messages !== undefined ? { messages: updates.messages } : {}),
+          ...(updates.pinned !== undefined ? { pinned: Boolean(updates.pinned) } : {}),
+          ...(updates.tags !== undefined ? { tags: sanitizeTags(updates.tags, 10) } : {}),
+          updatedAt: Date.now(),
+        }
+      : c
+  );
+  saveUserChatsMirror(uid, updatedMirror);
+
+  const path = `users/${uid}/chats/${safeId}`;
   const payload: Record<string, unknown> = {
     updatedAt: serverTimestamp(),
   };
@@ -312,6 +403,29 @@ export async function updateChatRecord(
   try {
     await updateDoc(doc(db, path), payload);
   } catch (err) {
+    const code = (err as { code?: string })?.code || '';
+    const msg = err instanceof Error ? err.message : '';
+    if (code === 'not-found' || msg.includes('No document to update')) {
+      const mirrorDoc = updatedMirror.find((c) => c.id === safeId);
+      const fallbackTags = sanitizeTags(updates.tags ?? mirrorDoc?.tags, 10);
+      try {
+        await setDoc(doc(db, path), {
+          id: safeId,
+          userId: uid,
+          title: (updates.title?.trim() || mirrorDoc?.title?.trim() || 'New Chat').slice(0, 200),
+          messages: sanitizeMessagesForFirestore(updates.messages ?? mirrorDoc?.messages ?? []),
+          ...(typeof (updates.pinned ?? mirrorDoc?.pinned) === 'boolean'
+            ? { pinned: Boolean(updates.pinned ?? mirrorDoc?.pinned) }
+            : {}),
+          ...(fallbackTags.length > 0 ? { tags: fallbackTags } : {}),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        return;
+      } catch (createErr) {
+        handleFirestoreError(createErr, OperationType.WRITE, path);
+      }
+    }
     handleFirestoreError(err, OperationType.UPDATE, path);
   }
 }
@@ -326,11 +440,47 @@ export async function deleteChatRecord(
     return;
   }
 
+  saveUserChatsMirror(
+    uid,
+    loadUserChatsMirror(uid).filter((c) => c.id !== chatId)
+  );
+
   const path = `users/${uid}/chats/${chatId}`;
   try {
     await deleteDoc(doc(db, path));
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+/**
+ * Merges any guest localStorage chats into the signed-in user's Firestore workspace once
+ * so chats started prior to login or during offline fallback are preserved across restarts.
+ */
+export async function migrateGuestChatsToUser(uid: string): Promise<number> {
+  if (!uid || !db) return 0;
+  const localChats = loadLocalChats().filter((c) => Array.isArray(c.messages) && c.messages.length > 0);
+  if (localChats.length === 0) return 0;
+
+  try {
+    const q = query(collection(db, `users/${uid}/chats`), where('userId', '==', uid), limit(100));
+    const snap = await getDocs(q);
+    const existingIds = new Set(snap.docs.map((d) => d.id));
+    const toUpload = localChats.filter((c) => !existingIds.has(sanitizeFirestoreId(c.id, 'chat')));
+    if (toUpload.length === 0) {
+      saveLocalChats([]);
+      return 0;
+    }
+
+    let uploaded = 0;
+    for (const chat of toUpload.slice(0, 25)) {
+      await createChatRecord(uid, chat);
+      uploaded += 1;
+    }
+    saveLocalChats([]);
+    return uploaded;
+  } catch {
+    return 0;
   }
 }
 
@@ -503,24 +653,26 @@ export function subscribeTemplates(
   }
 
   const path = `users/${uid}/templates`;
-  const q = query(collection(db, path), orderBy('updatedAt', 'desc'), limit(100));
+  const q = query(collection(db, path), where('userId', '==', uid), limit(100));
 
   return onSnapshot(
     q,
     (snapshot) => {
-      const items: PromptTemplate[] = snapshot.docs.map((d) => {
-        const data = d.data();
-        return {
-          id: data.id || d.id,
-          userId: data.userId || uid,
-          title: data.title || 'Untitled Template',
-          content: data.content || '',
-          category: (data.category || 'general') as TemplateCategory,
-          tags: sanitizeTags(data.tags, 10),
-          createdAt: toMillis(data.createdAt),
-          updatedAt: toMillis(data.updatedAt),
-        };
-      });
+      const items: PromptTemplate[] = snapshot.docs
+        .map((d) => {
+          const data = d.data();
+          return {
+            id: data.id || d.id,
+            userId: data.userId || uid,
+            title: data.title || 'Untitled Template',
+            content: data.content || '',
+            category: (data.category || 'general') as TemplateCategory,
+            tags: sanitizeTags(data.tags, 10),
+            createdAt: toMillis(data.createdAt),
+            updatedAt: toMillis(data.updatedAt),
+          };
+        })
+        .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
       onData(items);
     },
     (err) => {

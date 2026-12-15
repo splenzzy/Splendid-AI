@@ -105,8 +105,8 @@ service cloud.firestore {
     }
 
     match /users/{userId}/chats/{chatId} {
-      allow get: if isValidId(userId) && isValidId(chatId) && isVerifiedOwner(userId) && existing().userId == request.auth.uid;
-      allow list: if isValidId(userId) && isVerifiedOwner(userId) && existing().userId == request.auth.uid;
+      allow get: if isValidId(userId) && isValidId(chatId) && isVerifiedOwner(userId) && (resource == null || existing().userId == request.auth.uid);
+      allow list: if isVerifiedOwner(userId) && existing().userId == request.auth.uid;
       allow create: if isValidId(userId)
         && isValidId(chatId)
         && isVerifiedOwner(userId)
@@ -127,8 +127,8 @@ service cloud.firestore {
     }
 
     match /users/{userId}/memories/{memoryId} {
-      allow get: if isValidId(userId) && isValidId(memoryId) && isVerifiedOwner(userId) && existing().userId == request.auth.uid;
-      allow list: if isValidId(userId) && isVerifiedOwner(userId) && existing().userId == request.auth.uid;
+      allow get: if isValidId(userId) && isValidId(memoryId) && isVerifiedOwner(userId) && (resource == null || existing().userId == request.auth.uid);
+      allow list: if isVerifiedOwner(userId) && existing().userId == request.auth.uid;
       allow create: if isValidId(userId)
         && isValidId(memoryId)
         && isVerifiedOwner(userId)
@@ -152,8 +152,8 @@ service cloud.firestore {
     }
 
     match /users/{userId}/templates/{templateId} {
-      allow get: if isValidId(userId) && isValidId(templateId) && isVerifiedOwner(userId) && existing().userId == request.auth.uid;
-      allow list: if isValidId(userId) && isVerifiedOwner(userId) && existing().userId == request.auth.uid;
+      allow get: if isValidId(userId) && isValidId(templateId) && isVerifiedOwner(userId) && (resource == null || existing().userId == request.auth.uid);
+      allow list: if isVerifiedOwner(userId) && existing().userId == request.auth.uid;
       allow create: if isValidId(userId)
         && isValidId(templateId)
         && isVerifiedOwner(userId)
@@ -174,8 +174,8 @@ service cloud.firestore {
     }
 
     match /users/{userId}/settings/{settingId} {
-      allow get: if isValidId(userId) && isValidId(settingId) && isVerifiedOwner(userId) && existing().userId == request.auth.uid;
-      allow list: if isValidId(userId) && isVerifiedOwner(userId) && existing().userId == request.auth.uid;
+      allow get: if isValidId(userId) && isValidId(settingId) && isVerifiedOwner(userId) && (resource == null || existing().userId == request.auth.uid);
+      allow list: if isVerifiedOwner(userId) && existing().userId == request.auth.uid;
       allow create: if isValidId(userId)
         && isValidId(settingId)
         && isVerifiedOwner(userId)

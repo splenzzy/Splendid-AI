@@ -26,6 +26,7 @@ test('needsWebSearch detects live queries in Auto mode', () => {
   assert.equal(needsWebSearch('What is the latest Bitcoin price today?', 'auto'), true);
   assert.equal(needsWebSearch('Who won the game yesterday?', 'auto'), true);
   assert.equal(needsWebSearch('Explain binary search trees', 'auto'), false);
+  assert.equal(needsWebSearch('Create a live preview of a minimalist Pomodoro timer', 'auto'), false);
 });
 
 test('shouldClassifyWebSearchWithAI filters greetings, commands, and raw code while allowing natural prompts', () => {
@@ -35,6 +36,10 @@ test('shouldClassifyWebSearchWithAI filters greetings, commands, and raw code wh
   assert.equal(shouldClassifyWebSearchWithAI('Hello!'), false);
   assert.equal(shouldClassifyWebSearchWithAI('/image sunset cabin'), false);
   assert.equal(shouldClassifyWebSearchWithAI('```ts\nconst x = 1;\n```'), false);
+  assert.equal(
+    shouldClassifyWebSearchWithAI('Create a live preview of a minimalist Pomodoro timer'),
+    false
+  );
 });
 
 test('classifyAutoRoute routes attachments to Gemini 4 Flash', () => {
@@ -81,6 +86,8 @@ test('detectPromptIntent automatically identifies image requests vs text/code re
   });
   assert.equal(detectPromptIntent('Explain how image generation models work').type, 'chat');
   assert.equal(detectPromptIntent('Create an SVG logo icon in HTML and CSS').type, 'chat');
+  assert.equal(detectPromptIntent('Create a live preview of a minimalist Pomodoro timer').type, 'chat');
+  assert.equal(detectPromptIntent('Build a live preview of a dashboard with icons').type, 'chat');
   assert.equal(detectPromptIntent('Generate an image description for this photo', true).type, 'chat');
 });
 

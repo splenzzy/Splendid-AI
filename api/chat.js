@@ -14,7 +14,25 @@ import {
   withAbortTimeout,
 } from './_lib/routing.js';
 
-const COUNCIL_MODEL_TIMEOUT_MS = 6000;
+const COUNCIL_MODEL_TIMEOUT_MS = 5200;
+const SERVER_SOFT_BUDGET_MS = Number(process.env.CHAT_BUDGET_MS) || 24000;
+
+function getRemainingBudgetMs(startedAt, floorMs = 0) {
+  return Math.max(floorMs, SERVER_SOFT_BUDGET_MS - (Date.now() - startedAt));
+}
+
+function isProviderConfiguredForModel(modelId) {
+  if (modelId === 'gemini-4-hydrogen' || modelId === 'gemini-2.5-flash' || modelId === 'gemini-3.5-flash-lite') {
+    return hasKey('GEMINI_API_KEY');
+  }
+  if (modelId === 'openai/gpt-oss-120b') {
+    return hasKey('GROQ_API_KEY');
+  }
+  if (modelId === '@cf/meta/llama-3.3-70b-instruct-fp8-fast') {
+    return hasKey('CLOUDFLARE_API_KEY') && hasKey('CLOUDFLARE_ACCOUNT_ID');
+  }
+  return hasKey('OPENROUTER_API_KEY');
+}
 
 function getGeminiClient() {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
@@ -49,17 +67,23 @@ async function runTavilySearch(query) {
   if (!apiKey) return null;
 
   try {
-    const resp = await fetch('https://api.tavily.com/search', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        api_key: apiKey,
-        query: query.slice(0, 400),
-        search_depth: 'basic',
-        include_answer: true,
-        max_results: 5,
-      }),
-    });
+    const resp = await withAbortTimeout(
+      (signal) =>
+        fetch('https://api.tavily.com/search', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal,
+          body: JSON.stringify({
+            api_key: apiKey,
+            query: query.slice(0, 400),
+            search_depth: 'basic',
+            include_answer: true,
+            max_results: 5,
+          }),
+        }),
+      2500,
+      'TavilySearch'
+    );
     if (!resp.ok) return null;
     const data = await resp.json();
     const results = Array.isArray(data.results) ? data.results : [];
@@ -107,29 +131,29 @@ async function detectWebSearchIntentWithAI(lastUserMsg, messages = []) {
     .filter(Boolean)
     .join('\n');
 
-  const timeoutPromise = new Promise((resolve) => {
-    setTimeout(() => resolve(null), 2200);
-  });
-
-  const classifyWithGemini = async () => {
+  const classifyWithGemini = async (signal) => {
     const ai = getGeminiClient();
     if (!ai) return null;
     try {
-      const { response } = await generateWithGeminiFallback(ai, {
-        contents: classifierPrompt,
-        config: {
-          temperature: 0,
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              needsSearch: { type: Type.BOOLEAN },
-              searchQuery: { type: Type.STRING },
+      const { response } = await generateWithGeminiFallback(
+        ai,
+        {
+          contents: classifierPrompt,
+          config: {
+            temperature: 0,
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                needsSearch: { type: Type.BOOLEAN },
+                searchQuery: { type: Type.STRING },
+              },
+              required: ['needsSearch', 'searchQuery'],
             },
-            required: ['needsSearch', 'searchQuery'],
           },
         },
-      });
+        signal
+      );
       const parsed = JSON.parse((response.text || '{}').trim());
       if (typeof parsed?.needsSearch === 'boolean') {
         return {
@@ -143,7 +167,7 @@ async function detectWebSearchIntentWithAI(lastUserMsg, messages = []) {
     return null;
   };
 
-  const classifyWithGroq = async () => {
+  const classifyWithGroq = async (signal) => {
     const apiKey = process.env.GROQ_API_KEY?.trim();
     if (!apiKey) return null;
     try {
@@ -153,6 +177,7 @@ async function detectWebSearchIntentWithAI(lastUserMsg, messages = []) {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${apiKey}`,
         },
+        signal,
         body: JSON.stringify({
           model: 'openai/gpt-oss-120b',
           temperature: 0,
@@ -181,10 +206,16 @@ async function detectWebSearchIntentWithAI(lastUserMsg, messages = []) {
     return null;
   };
 
-  const aiDecision = await Promise.race([
-    hasKey('GEMINI_API_KEY') ? classifyWithGemini() : classifyWithGroq(),
-    timeoutPromise,
-  ]);
+  let aiDecision = null;
+  try {
+    aiDecision = await withAbortTimeout(
+      (signal) => (hasKey('GEMINI_API_KEY') ? classifyWithGemini(signal) : classifyWithGroq(signal)),
+      1600,
+      'SearchIntent'
+    );
+  } catch {
+    aiDecision = null;
+  }
 
   if (aiDecision) {
     return {
@@ -208,6 +239,7 @@ function buildSystemInstruction(
   const today = new Date().toISOString().split('T')[0];
   const parts = [
     `You are SPLENDID AI, a precise, high-agency personal AI workspace assistant. Today's date is ${today}.`,
+    'Built-in Live Interactive Preview (Artifact Studio): SPLENDID AI includes a built-in Live Preview drawer that automatically detects and runs interactive web UIs directly in the browser. NEVER claim you cannot generate, render, or show a live preview. Whenever the user asks for a live preview, webpage, UI, widget, dashboard, calculator, timer, chart, game, or interactive app, provide a SINGLE complete, self-contained ```html document (starting with <!DOCTYPE html> with all CSS inside <style> and JS inside <script>, or Tailwind CDN) OR a SINGLE self-contained ```tsx / ```jsx React component with `export default function App()` (using React hooks and/or lucide-react icons). Keep everything in one runnable code block so the Open Live Preview button appears immediately.',
     'Response Formatting Guidelines: Organize longer responses clearly for human readability: start with a concise opening summary, use clear section headings (## / ###), short scannable bullet points with bold lead-ins, clean spacing between paragraphs, and brief takeaways. Avoid dense walls of text. When sharing code, use properly tagged fenced code blocks.',
   ];
 
@@ -286,7 +318,8 @@ async function generateWithGeminiFallback(ai, params, signal) {
       return { response, model };
     } catch (err) {
       lastError = err;
-      if (signal?.aborted || err?.name === 'AbortError') {
+      const errMsg = String(err?.message || '').toLowerCase();
+      if (signal?.aborted || err?.name === 'AbortError' || err?.name === 'TimeoutError' || errMsg.includes('abort')) {
         throw new ProviderError('Gemini request timed out.', 504, 'gemini');
       }
       const msg = err?.message || '';
@@ -627,23 +660,32 @@ async function handleExtractMemories(req, res) {
       `User Message:\n${userMessage}`,
     ].join('\n');
 
-    const { response } = await generateWithGeminiFallback(ai, {
-      contents: prompt,
-      config: {
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.ARRAY,
-          items: {
-            type: Type.OBJECT,
-            properties: {
-              content: { type: Type.STRING },
-              category: { type: Type.STRING },
+    const { response } = await withAbortTimeout(
+      (signal) =>
+        generateWithGeminiFallback(
+          ai,
+          {
+            contents: prompt,
+            config: {
+              responseMimeType: 'application/json',
+              responseSchema: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    content: { type: Type.STRING },
+                    category: { type: Type.STRING },
+                  },
+                  required: ['content', 'category'],
+                },
+              },
             },
-            required: ['content', 'category'],
           },
-        },
-      },
-    });
+          signal
+        ),
+      2800,
+      'MemoryExtraction'
+    );
 
     const parsed = JSON.parse((response.text || '[]').trim());
     const unique = deduplicateMemories(existingMemories, Array.isArray(parsed) ? parsed : []);
@@ -662,9 +704,18 @@ async function handleAutoTitle(req, res) {
   }
 
   try {
-    const { response } = await generateWithGeminiFallback(ai, {
-      contents: `Create a concise 3 to 6 word title (no quotes, no trailing punctuation) summarizing this prompt:\n\n${userMessage.slice(0, 500)}`,
-    });
+    const { response } = await withAbortTimeout(
+      (signal) =>
+        generateWithGeminiFallback(
+          ai,
+          {
+            contents: `Create a concise 3 to 6 word title (no quotes, no trailing punctuation) summarizing this prompt:\n\n${userMessage.slice(0, 500)}`,
+          },
+          signal
+        ),
+      2500,
+      'AutoTitle'
+    );
     const title = (response.text || '').replace(/["'\n]/g, '').trim().slice(0, 80);
     return res.status(200).json({ title: title || fallback });
   } catch {
@@ -788,33 +839,52 @@ export default async function handler(req, res) {
   const baseSearchProvider = tavilyContext ? 'tavily' : null;
 
   try {
-    // Mode 1: Smart Auto-Router + Failsafe Chain
+    // Mode 1: Smart Auto-Router + Fast Failsafe Chain with Per-Attempt Timeout Guards
     if (effectiveMode === 'auto') {
       const hasAttachment = Array.isArray(attachments) && attachments.length > 0;
       const route = classifyAutoRoute(lastUserMsg, hasAttachment);
 
-      // Build ordered candidate chain: Primary -> Cloudflare Failsafe -> Remaining configured providers
-      const candidateOrder = [route.modelId];
-      if (!candidateOrder.includes('@cf/meta/llama-3.3-70b-instruct-fp8-fast')) {
-        candidateOrder.push('@cf/meta/llama-3.3-70b-instruct-fp8-fast');
-      }
-      for (const fallbackId of ['gemini-4-hydrogen', 'openai/gpt-oss-120b', 'openrouter/free']) {
-        if (!candidateOrder.includes(fallbackId)) {
-          candidateOrder.push(fallbackId);
+      // Build ordered candidate chain: Primary -> Fast Failsafes -> Remaining configured providers
+      const rawOrder = [route.modelId];
+      for (const fallbackId of [
+        '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+        'gemini-4-hydrogen',
+        'openai/gpt-oss-120b',
+        'openrouter/free',
+      ]) {
+        if (!rawOrder.includes(fallbackId)) {
+          rawOrder.push(fallbackId);
         }
       }
+      const configuredOrder = rawOrder.filter((id) => isProviderConfiguredForModel(id));
+      const candidateOrder = configuredOrder.length > 0 ? configuredOrder : rawOrder;
 
       const errors = [];
       for (let i = 0; i < candidateOrder.length; i++) {
         const candidateId = candidateOrder[i];
+        const remaining = getRemainingBudgetMs(startedAt, 0);
+        if (remaining < 1800) {
+          errors.push(`${candidateId}: skipped (server budget nearly exhausted)`);
+          break;
+        }
+        const meta = getModelMeta(candidateId);
+        const isFreeOpenRouter = candidateId.includes(':free') || candidateId === 'openrouter/free';
+        const attemptTimeoutMs = Math.min(isFreeOpenRouter ? 5500 : 8500, remaining);
+
         try {
-          const result = await callModelById({
-            modelId: candidateId,
-            messages,
-            systemInstruction,
-            attachments,
-            useNativeSearchFallback,
-          });
+          const result = await withAbortTimeout(
+            (signal) =>
+              callModelById({
+                modelId: candidateId,
+                messages,
+                systemInstruction,
+                attachments,
+                useNativeSearchFallback,
+                signal,
+              }),
+            attemptTimeoutMs,
+            meta.label
+          );
           const mergedCitations = baseCitations.length > 0 ? baseCitations : result.citations;
           const searchProvider = baseSearchProvider || result.searchProvider;
 
@@ -842,12 +912,13 @@ export default async function handler(req, res) {
         }
       }
 
-      return res.status(503).json({
-        error: `No configured AI provider could complete the request. Details: ${errors.join(' | ')}`,
+      const timedOut = errors.some((e) => e.toLowerCase().includes('timed out'));
+      return res.status(timedOut ? 504 : 503).json({
+        error: `No configured AI provider could complete the request in time. Details: ${errors.join(' | ')}`,
       });
     }
 
-    // Mode 2: Council / Best-Answer Mode (6-Second Per-Model AbortController Timeout Guard)
+    // Mode 2: Council / Best-Answer Mode with Deadline-Budgeted Drafts + Judge
     if (effectiveMode === 'council') {
       const councilTargets = [
         'gemini-4-hydrogen',
@@ -855,6 +926,7 @@ export default async function handler(req, res) {
         'nvidia/nemotron-3-ultra-550b-a55b:free',
         '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
       ];
+      const draftTimeoutMs = Math.min(COUNCIL_MODEL_TIMEOUT_MS, getRemainingBudgetMs(startedAt, 2500));
 
       const settled = await Promise.allSettled(
         councilTargets.map((modelId) => {
@@ -869,7 +941,7 @@ export default async function handler(req, res) {
                 useNativeSearchFallback,
                 signal,
               }),
-            COUNCIL_MODEL_TIMEOUT_MS,
+            draftTimeoutMs,
             meta.label
           );
         })
@@ -903,8 +975,8 @@ export default async function handler(req, res) {
 
       const successful = councilDrafts.filter((d) => d.status === 'fulfilled' && d.text);
       if (successful.length === 0) {
-        return res.status(503).json({
-          error: 'All council models failed or timed out. Check System Status / API Health.',
+        return res.status(504).json({
+          error: 'All council models failed or timed out. Check System Status / API Health or try Smart Auto mode.',
           councilDrafts,
         });
       }
@@ -919,10 +991,11 @@ export default async function handler(req, res) {
       let judgeLabel =
         successful.length === 1
           ? `Council (${successful[0].modelLabel})`
-          : `Council (${successful.length} models)`;
+          : `Council (${successful.length} models · ${successful[0].modelLabel})`;
 
       const ai = getGeminiClient();
-      if (ai && successful.length > 1) {
+      const remainingForJudge = getRemainingBudgetMs(startedAt, 0);
+      if (ai && successful.length > 1 && remainingForJudge > 3000) {
         const judgePrompt = [
           'You are the Master Judge & Synthesizer for SPLENDID AI.',
           `User Question:\n${lastUserMsg}`,
@@ -945,7 +1018,7 @@ export default async function handler(req, res) {
                 },
                 signal
               ),
-            COUNCIL_MODEL_TIMEOUT_MS,
+            Math.min(5500, remainingForJudge - 500),
             'Gemini Judge'
           );
           if (judgeResp.text?.trim()) {
@@ -977,7 +1050,7 @@ export default async function handler(req, res) {
       });
     }
 
-    // Mode 3: Compare Side-by-Side Mode
+    // Mode 3: Compare Side-by-Side Mode (Per-Model Timeout Guards so fast columns still render)
     if (effectiveMode === 'compare') {
       const targets = (Array.isArray(compareModels) ? compareModels : [])
         .filter(Boolean)
@@ -986,16 +1059,24 @@ export default async function handler(req, res) {
         return res.status(400).json({ error: 'Select at least 2 models for Side-by-Side Comparison.' });
       }
 
+      const compareTimeoutMs = Math.min(9000, getRemainingBudgetMs(startedAt, 3500));
       const settled = await Promise.allSettled(
-        targets.map((modelId) =>
-          callModelById({
-            modelId,
-            messages,
-            systemInstruction,
-            attachments,
-            useNativeSearchFallback,
-          })
-        )
+        targets.map((modelId) => {
+          const meta = getModelMeta(modelId);
+          return withAbortTimeout(
+            (signal) =>
+              callModelById({
+                modelId,
+                messages,
+                systemInstruction,
+                attachments,
+                useNativeSearchFallback,
+                signal,
+              }),
+            compareTimeoutMs,
+            meta.label
+          );
+        })
       );
 
       const compareResults = settled.map((resItem, idx) => {
@@ -1052,14 +1133,22 @@ export default async function handler(req, res) {
       });
     }
 
-    // Mode 4: Manual Model Picker
-    const result = await callModelById({
-      modelId: selectedModel,
-      messages,
-      systemInstruction,
-      attachments,
-      useNativeSearchFallback,
-    });
+    // Mode 4: Manual Model Picker with Timeout Guard
+    const manualMeta = getModelMeta(selectedModel);
+    const manualTimeoutMs = Math.min(14000, getRemainingBudgetMs(startedAt, 4000));
+    const result = await withAbortTimeout(
+      (signal) =>
+        callModelById({
+          modelId: selectedModel,
+          messages,
+          systemInstruction,
+          attachments,
+          useNativeSearchFallback,
+          signal,
+        }),
+      manualTimeoutMs,
+      manualMeta.label
+    );
     const mergedCitations = baseCitations.length > 0 ? baseCitations : result.citations;
     const searchProvider = baseSearchProvider || result.searchProvider;
 
@@ -1081,9 +1170,18 @@ export default async function handler(req, res) {
       latencyMs: Date.now() - startedAt,
     });
   } catch (err) {
-    const status = err instanceof ProviderError ? err.status : 500;
+    const isTimeout =
+      err?.name === 'TimeoutError' ||
+      err?.status === 504 ||
+      (err instanceof Error && err.message.toLowerCase().includes('timed out'));
+    const status = isTimeout ? 504 : err instanceof ProviderError ? err.status : 500;
+    const message = isTimeout
+      ? `${err instanceof Error ? err.message : 'Model request timed out'}. Try again or switch to Smart Auto mode for automatic failover.`
+      : err instanceof Error
+      ? err.message
+      : 'Unexpected server error';
     return res.status(status).json({
-      error: err instanceof Error ? err.message : 'Unexpected server error',
+      error: message,
     });
   }
 }

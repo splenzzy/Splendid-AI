@@ -69,7 +69,7 @@ export function needsWebSearch(prompt, webSearchMode = 'auto') {
 
   const normalized = prompt.toLowerCase().trim();
   const liveSignals = [
-    /\b(today|tonight|yesterday|this week|this month|this year|right now|currently|latest|newest|recent|breaking|live|up-to-date)\b/,
+    /\b(today|tonight|yesterday|this week|this month|this year|right now|currently|latest|newest|recent|breaking|live(?!\s+(?:preview|demo|reload|editor|coding|sandbox))|up-to-date)\b/,
     /\b(2025|2026|2027|2028)\b/,
     /\b(news|headline|headlines|weather|forecast|temperature|stock|stocks|share price|price of|crypto|bitcoin|eth|market cap|exchange rate)\b/,
     /\b(score|scores|match|game|tournament|standings|won|winner|election|release date|changelog|release notes|status of|outage)\b/,
@@ -94,6 +94,15 @@ export function shouldClassifyWebSearchWithAI(prompt) {
   }
   // Skip prompts that are predominantly raw fenced code refactoring requests
   if (/^```[\s\S]+```$/.test(trimmed)) return false;
+  // Skip pure UI / Live Preview / code-creation prompts unless they contain live-search signals
+  if (
+    /\b(live\s+preview|html|css|tsx|jsx|react\s+component|ui\s+component|pomodoro|calculator|dashboard|landing\s+page|svg)\b/i.test(
+      trimmed
+    ) &&
+    !needsWebSearch(trimmed, 'auto')
+  ) {
+    return false;
+  }
   return true;
 }
 
@@ -182,7 +191,7 @@ export function detectPromptIntent(input, hasAttachment = false) {
   }
 
   const codeOrExplanationExclusions = [
-    /\b(svg|html|css|react|jsx|tsx|python|javascript|typescript|matplotlib|pillow|canvas\s+code|ascii|mermaid|sql|json|markdown|code)\b/i,
+    /\b(svg|html|css|react|jsx|tsx|python|javascript|typescript|matplotlib|pillow|canvas\s+code|ascii|mermaid|sql|json|markdown|code|live\s+preview|preview|webpage|web\s*page|website|web\s*app|webapp|dashboard|landing\s+page|ui\s+component|component|calculator|pomodoro|timer|widget|interactive\s+demo|tailwind|frontend|app\s+ui)\b/i,
     /^(?:how\s+(?:to|do|does|can|would)|what\s+(?:is|are)|why\s+(?:do|does|is|are)|explain|describe|compare|summarize|analyze|difference\s+between)\b/i,
   ];
 

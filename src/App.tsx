@@ -36,8 +36,11 @@ import {
   deleteMemoryRecord,
   deleteTemplateRecord,
   importBackupData,
+  loadInitialCachedChats,
   LOCAL_USER_ID,
+  migrateGuestChatsToUser,
   saveCustomInstructionsRecord,
+  saveLastSignedInUid,
   subscribeChats,
   subscribeCustomInstructions,
   subscribeMemories,
@@ -129,7 +132,7 @@ export default function App() {
 
   const urlPrefix = useMemo(() => getClientUrlPrefix(), []);
 
-  const [chats, setChats] = useState<ChatThread[]>([]);
+  const [chats, setChats] = useState<ChatThread[]>(() => loadInitialCachedChats());
   const [activeChatId, setActiveChatId] = useState<string | null>(() => {
     if (typeof window === 'undefined') return null;
     return parseChatIdFromPathname(window.location.pathname, getClientUrlPrefix());
@@ -193,6 +196,8 @@ export default function App() {
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const scrollContainerRef = useRef<HTMLElement>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const abortReasonRef = useRef<'manual' | 'timeout' | null>(null);
+  const migratedUidRef = useRef<string | null>(null);
   const preResearcherModeRef = useRef<IntelligenceMode | null>(null);
   const pendingScrollMessageIdRef = useRef<string | null>(null);
 
@@ -251,6 +256,7 @@ export default function App() {
   useEffect(() => {
     const unsub = subscribeToAuth((fbUser: AuthUser | null, ready: boolean) => {
       if (fbUser) {
+        saveLastSignedInUid(fbUser.uid);
         setUser({
           uid: fbUser.uid,
           displayName: fbUser.displayName,
@@ -258,6 +264,7 @@ export default function App() {
           photoURL: fbUser.photoURL,
         });
       } else {
+        if (ready) saveLastSignedInUid(null);
         setUser(null);
       }
       setAuthReady(ready);
@@ -269,9 +276,22 @@ export default function App() {
   useEffect(() => {
     if (!authReady) return;
     const uid = user?.uid || null;
-    const unsubChats = subscribeChats(uid, (nextChats) => {
-      setChats(nextChats);
-    });
+    if (uid && migratedUidRef.current !== uid) {
+      migratedUidRef.current = uid;
+      void migrateGuestChatsToUser(uid);
+    } else if (!uid) {
+      migratedUidRef.current = null;
+    }
+
+    const unsubChats = subscribeChats(
+      uid,
+      (nextChats) => {
+        setChats(nextChats);
+      },
+      () => {
+        setAuthMessage((prev) => prev || 'Cloud sync paused. Showing locally cached chats.');
+      }
+    );
     const unsubMemories = subscribeMemories(uid, (nextMemories) => {
       setMemories(nextMemories);
     });
@@ -520,10 +540,13 @@ export default function App() {
     userMessage: string,
     currentMemories: MemoryItem[]
   ) => {
+    const bgController = new AbortController();
+    const bgTimer = window.setTimeout(() => bgController.abort(), 8000);
     try {
       const res = await fetch(apiUrl('/api/chat'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: bgController.signal,
         body: JSON.stringify({
           action: 'extract_memories',
           userMessage,
@@ -555,6 +578,8 @@ export default function App() {
       showMemorySavedToast(added.length);
     } catch {
       // Background extraction is silent on failure
+    } finally {
+      window.clearTimeout(bgTimer);
     }
   };
 
@@ -568,10 +593,13 @@ export default function App() {
       activePersona: PersonaPresetId
     ) => {
       if (!assistantMessage.trim()) return;
+      const bgController = new AbortController();
+      const bgTimer = window.setTimeout(() => bgController.abort(), 8000);
       try {
         const res = await fetch(apiUrl('/api/chat'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          signal: bgController.signal,
           body: JSON.stringify({
             action: 'follow_ups',
             userMessage,
@@ -604,6 +632,8 @@ export default function App() {
         }
       } catch {
         // Ignore background follow-up refinement failure
+      } finally {
+        window.clearTimeout(bgTimer);
       }
     },
     []
@@ -672,6 +702,11 @@ export default function App() {
 
     const controller = new AbortController();
     abortControllerRef.current = controller;
+    abortReasonRef.current = null;
+    const timeoutId = window.setTimeout(() => {
+      abortReasonRef.current = 'timeout';
+      controller.abort();
+    }, 32000);
 
     try {
       const res = await fetch(apiUrl('/api/chat'), {
@@ -692,6 +727,10 @@ export default function App() {
       });
 
       const data = await res.json().catch(() => ({}));
+      const fallbackHttpError =
+        res.status === 504
+          ? 'The AI provider timed out due to network or serverless limits. Click Regenerate or switch to Smart Auto mode for faster failover.'
+          : `Request failed with HTTP ${res.status}`;
 
       const assistantMsg: ChatMessage = res.ok
         ? {
@@ -724,8 +763,8 @@ export default function App() {
             role: 'assistant',
             content: '',
             createdAt: Date.now(),
-            modelLabel: 'System Notice',
-            error: data?.error || `Request failed with HTTP ${res.status}`,
+            modelLabel: res.status === 504 ? 'Timeout Notice' : 'System Notice',
+            error: data?.error || fallbackHttpError,
           };
 
       const updated = [...baseMessages, assistantMsg];
@@ -755,15 +794,26 @@ export default function App() {
       }
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') {
-        const stoppedMsg: ChatMessage = {
-          id: createId('msg'),
-          role: 'assistant',
-          content: 'Generation stopped.',
-          createdAt: Date.now(),
-          modelLabel:
-            MODEL_CATALOG.find((m) => m.id === selectedModel)?.label || 'SPLENDID AI',
-        };
-        const updated = [...baseMessages, stoppedMsg];
+        const wasTimeout = abortReasonRef.current === 'timeout';
+        const abortMsg: ChatMessage = wasTimeout
+          ? {
+              id: createId('msg'),
+              role: 'assistant',
+              content: '',
+              createdAt: Date.now(),
+              modelLabel: 'Timeout Notice',
+              error:
+                'The AI request timed out due to network or provider latency. Click Regenerate or switch to Smart Auto mode for automatic failover.',
+            }
+          : {
+              id: createId('msg'),
+              role: 'assistant',
+              content: 'Generation stopped.',
+              createdAt: Date.now(),
+              modelLabel:
+                MODEL_CATALOG.find((m) => m.id === selectedModel)?.label || 'SPLENDID AI',
+            };
+        const updated = [...baseMessages, abortMsg];
         setChats((prev) =>
           prev.map((c) =>
             c.id === targetChatId ? { ...c, messages: updated, updatedAt: Date.now() } : c
@@ -771,13 +821,17 @@ export default function App() {
         );
         await updateChatRecord(uid, targetChatId, { messages: updated });
       } else {
+        const rawErrMsg = err instanceof Error ? err.message : 'Unable to reach /api/chat.';
+        const friendlyNetErr = /failed to fetch|networkerror|load failed/i.test(rawErrMsg)
+          ? 'Network connection interrupted while waiting for the AI provider. Check your connection and click Regenerate.'
+          : rawErrMsg;
         const errorMsg: ChatMessage = {
           id: createId('msg'),
           role: 'assistant',
           content: '',
           createdAt: Date.now(),
           modelLabel: 'Network Error',
-          error: err instanceof Error ? err.message : 'Unable to reach /api/chat.',
+          error: friendlyNetErr,
         };
         const updated = [...baseMessages, errorMsg];
         setChats((prev) =>
@@ -788,6 +842,8 @@ export default function App() {
         await updateChatRecord(uid, targetChatId, { messages: updated });
       }
     } finally {
+      window.clearTimeout(timeoutId);
+      abortReasonRef.current = null;
       if (abortControllerRef.current === controller) {
         abortControllerRef.current = null;
       }
@@ -884,8 +940,13 @@ export default function App() {
   };
 
   const handleStopGenerating = () => {
+    abortReasonRef.current = 'manual';
     abortControllerRef.current?.abort();
   };
+
+  const handleStreamComplete = useCallback((id: string) => {
+    setStreamingMessageId((prev) => (prev === id ? null : prev));
+  }, []);
 
   const handleEditMessage = async (userMessageId: string, updatedContent: string) => {
     if (!activeChat || isSending) return;
@@ -1264,9 +1325,7 @@ export default function App() {
                   isHighlighted={highlightedMessageId === msg.id}
                   isSpeaking={speakingMessageId === msg.id}
                   isStreaming={streamingMessageId === msg.id}
-                  onStreamComplete={(id) =>
-                    setStreamingMessageId((prev) => (prev === id ? null : prev))
-                  }
+                  onStreamComplete={handleStreamComplete}
                   onToggleSpeak={handleToggleSpeak}
                   onRegenerate={handleRegenerate}
                   onEditMessage={handleEditMessage}

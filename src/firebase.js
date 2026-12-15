@@ -5,9 +5,14 @@ import {
   signInWithPopup,
   signOut,
   onAuthStateChanged,
+  setPersistence,
+  browserLocalPersistence,
 } from 'firebase/auth';
 import {
   getFirestore,
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
   doc,
   getDocFromServer,
 } from 'firebase/firestore';
@@ -51,9 +56,23 @@ let googleProvider = null;
 if (isFirebaseConfigured) {
   app = getApps().length > 0 ? getApps()[0] : initializeApp(firebaseConfig);
   auth = getAuth(app);
-  db = firebaseConfig.firestoreDatabaseId
-    ? getFirestore(app, firebaseConfig.firestoreDatabaseId)
-    : getFirestore(app);
+  setPersistence(auth, browserLocalPersistence).catch(() => {});
+
+  const databaseId = firebaseConfig.firestoreDatabaseId || undefined;
+  try {
+    db = initializeFirestore(
+      app,
+      {
+        localCache: persistentLocalCache({
+          tabManager: persistentMultipleTabManager(),
+        }),
+      },
+      databaseId
+    );
+  } catch {
+    db = databaseId ? getFirestore(app, databaseId) : getFirestore(app);
+  }
+
   googleProvider = new GoogleAuthProvider();
   googleProvider.setCustomParameters({ prompt: 'select_account' });
 
@@ -62,8 +81,15 @@ if (isFirebaseConfigured) {
     try {
       await getDocFromServer(doc(db, 'test', 'connection'));
     } catch (error) {
-      if (error instanceof Error && error.message.includes('the client is offline')) {
-        console.error('Firestore appears offline. Please check your Firebase configuration.');
+      if (
+        error instanceof Error &&
+        (error.message.includes('the client is offline') ||
+          error.message.includes('The operation could not be completed') ||
+          error.message.includes('unavailable'))
+      ) {
+        // Firestore operates offline until connection is established; suppress unhandled console error.
+      } else {
+        console.warn('Firestore connection notice:', error instanceof Error ? error.message : String(error));
       }
     }
   })();

@@ -258,7 +258,7 @@ export function ArtifactDrawer({ artifact, onClose }: ArtifactDrawerProps) {
                   key={`${artifact.id}-${reloadNonce}`}
                   title={`Live Preview: ${artifact.title}`}
                   srcDoc={previewHtml}
-                  sandbox="allow-scripts"
+                  sandbox="allow-scripts allow-forms allow-modals"
                   referrerPolicy="no-referrer"
                   className="w-full h-full border-0 bg-white"
                 />

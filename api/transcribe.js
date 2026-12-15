@@ -1,3 +1,5 @@
+import { withAbortTimeout } from './_lib/routing.js';
+
 export default async function handler(req, res) {
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Method not allowed' });
@@ -32,13 +34,19 @@ export default async function handler(req, res) {
     formData.append('model', 'whisper-large-v3-turbo');
     formData.append('response_format', 'json');
 
-    const response = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${groqKey}`,
-      },
-      body: formData,
-    });
+    const response = await withAbortTimeout(
+      (signal) =>
+        fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${groqKey}`,
+          },
+          body: formData,
+          signal,
+        }),
+      15000,
+      'Whisper transcription'
+    );
 
     const data = await response.json().catch(() => ({}));
     if (!response.ok) {
@@ -52,7 +60,8 @@ export default async function handler(req, res) {
       latencyMs: Date.now() - startedAt,
     });
   } catch (err) {
-    return res.status(500).json({
+    const status = err?.status === 504 ? 504 : 500;
+    return res.status(status).json({
       error: err instanceof Error ? err.message : 'Transcription failed.',
     });
   }
