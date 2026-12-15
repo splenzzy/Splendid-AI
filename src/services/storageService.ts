@@ -820,8 +820,9 @@ export function subscribeCustomInstructions(
   uid: string | null,
   onData: (settings: CustomInstructionsSettings) => void
 ): () => void {
+  const local = loadLocalCustomInstructions();
   if (!uid || !db) {
-    onData(loadLocalCustomInstructions());
+    onData(local);
     return () => {};
   }
 
@@ -830,15 +831,16 @@ export function subscribeCustomInstructions(
     doc(db, path),
     (snap) => {
       if (!snap.exists()) {
-        onData({ content: '', enabled: true, updatedAt: 0 });
+        onData(local);
         return;
       }
       const data = snap.data();
-      onData({
-        content: typeof data?.content === 'string' ? data.content : '',
-        enabled: typeof data?.enabled === 'boolean' ? data.enabled : true,
-        updatedAt: toMillis(data?.updatedAt),
-      });
+      const remote = {
+        content: typeof data?.content === 'string' ? data.content : local.content,
+        enabled: typeof data?.enabled === 'boolean' ? data.enabled : local.enabled,
+        updatedAt: toMillis(data?.updatedAt) || local.updatedAt,
+      };
+      onData(remote);
     },
     (err) => {
       handleFirestoreError(err, OperationType.GET, path);
@@ -852,9 +854,10 @@ export async function saveCustomInstructionsRecord(
 ): Promise<CustomInstructionsSettings> {
   const cleanContent = (settings.content || '').trim().slice(0, 4000);
   const enabled = Boolean(settings.enabled);
+  const localSaved = saveLocalCustomInstructions({ content: cleanContent, enabled });
 
   if (!uid || !db) {
-    return saveLocalCustomInstructions({ content: cleanContent, enabled });
+    return localSaved;
   }
 
   const path = `users/${uid}/settings/custom_instructions`;
@@ -877,9 +880,10 @@ export async function saveCustomInstructionsRecord(
         updatedAt: serverTimestamp(),
       });
     }
-    return { content: cleanContent, enabled, updatedAt: Date.now() };
+    return localSaved;
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, path);
+    return localSaved;
   }
 }
 

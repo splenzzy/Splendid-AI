@@ -1,8 +1,8 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import hljs from 'highlight.js';
-import { Check, Copy, Download } from 'lucide-react';
+import { Check, Copy, Download, Maximize2, Minimize2 } from 'lucide-react';
 
 interface CodeBlockProps {
   className?: string;
@@ -11,9 +11,19 @@ interface CodeBlockProps {
 
 function CodeBlock({ className, children }: CodeBlockProps) {
   const [copied, setCopied] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
   const rawCode = String(children ?? '').replace(/\n$/, '');
   const match = /language-([\w-]+)/.exec(className || '');
   const language = match?.[1] || '';
+
+  useEffect(() => {
+    if (!isFullscreen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsFullscreen(false);
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isFullscreen]);
 
   const highlightedHtml = useMemo(() => {
     try {
@@ -65,46 +75,122 @@ function CodeBlock({ className, children }: CodeBlockProps) {
   };
 
   return (
-    <div className="my-3.5 rounded-2xl liquid-glass overflow-hidden">
-      <div className="flex items-center justify-between px-3.5 py-2.5 border-b border-white/[0.12] bg-white/[0.04]">
-        <span
-          className="text-xs font-mono font-medium"
-          style={{ color: 'var(--glass-accent-soft)' }}
-        >
-          {language || 'code'}
-        </span>
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={handleDownload}
-            aria-label="Download code snippet"
-            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-200 hover:text-white liquid-glass-pill rounded-full whitespace-nowrap shrink-0"
-          >
-            <Download className="w-3.5 h-3.5" style={{ color: 'var(--glass-accent)' }} />
-            <span>Download</span>
-          </button>
-          <button
-            type="button"
-            onClick={handleCopy}
-            aria-label={copied ? 'Copied code block' : 'Copy code block'}
-            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-200 hover:text-white liquid-glass-pill rounded-full whitespace-nowrap shrink-0"
-          >
-            {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-            <span>{copied ? 'Copied' : 'Copy'}</span>
-          </button>
+    <>
+      <div className="my-3.5 rounded-2xl liquid-glass overflow-hidden">
+        <div className="flex items-center justify-between px-3.5 py-2.5 border-b border-white/[0.12] bg-white/[0.04]">
+          <div className="flex items-center gap-2">
+            <span
+              className="text-xs font-mono font-medium"
+              style={{ color: 'var(--glass-accent-soft)' }}
+            >
+              {language || 'code'}
+            </span>
+            <span className="text-[11px] text-zinc-400 font-mono">
+              ({rawCode.split('\n').length} lines)
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setIsFullscreen(true)}
+              aria-label="Expand code to full screen reading mode"
+              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-200 hover:text-white liquid-glass-pill rounded-full whitespace-nowrap shrink-0"
+            >
+              <Maximize2 className="w-3.5 h-3.5" style={{ color: 'var(--glass-accent)' }} />
+              <span>Full Screen</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleDownload}
+              aria-label="Download code snippet"
+              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-200 hover:text-white liquid-glass-pill rounded-full whitespace-nowrap shrink-0"
+            >
+              <Download className="w-3.5 h-3.5" style={{ color: 'var(--glass-accent)' }} />
+              <span>Download</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleCopy}
+              aria-label={copied ? 'Copied code block' : 'Copy code block'}
+              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-200 hover:text-white liquid-glass-pill rounded-full whitespace-nowrap shrink-0"
+            >
+              {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+              <span>{copied ? 'Copied' : 'Copy'}</span>
+            </button>
+          </div>
         </div>
+        <pre className="p-4 overflow-x-auto text-[13px] leading-[1.55] font-mono text-slate-100 bg-black/25">
+          {highlightedHtml ? (
+            <code
+              className={`hljs ${className || ''}`}
+              dangerouslySetInnerHTML={{ __html: highlightedHtml }}
+            />
+          ) : (
+            <code className={className}>{rawCode}</code>
+          )}
+        </pre>
       </div>
-      <pre className="p-4 overflow-x-auto text-[13px] leading-[1.55] font-mono text-slate-100 bg-black/25">
-        {highlightedHtml ? (
-          <code
-            className={`hljs ${className || ''}`}
-            dangerouslySetInnerHTML={{ __html: highlightedHtml }}
-          />
-        ) : (
-          <code className={className}>{rawCode}</code>
-        )}
-      </pre>
-    </div>
+
+      {isFullscreen && (
+        <div className="fixed inset-0 z-50 bg-zinc-950/95 backdrop-blur-2xl flex flex-col p-4 sm:p-8 overflow-hidden animate-fadeIn">
+          <div className="flex items-center justify-between pb-4 border-b border-white/15">
+            <div className="flex items-center gap-3">
+              <span
+                className="text-sm font-mono font-semibold px-3 py-1 rounded-full liquid-glass-pill"
+                style={{ color: 'var(--glass-accent-soft)' }}
+              >
+                {language || 'code'} (Full-Screen Reading Mode)
+              </span>
+              <span className="text-xs font-mono text-zinc-400">
+                {rawCode.split('\n').length} lines • {rawCode.length} characters
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleDownload}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white liquid-drop-btn rounded-full"
+              >
+                <Download className="w-4 h-4" />
+                <span>Download</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleCopy}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white liquid-drop-btn rounded-full"
+              >
+                {copied ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
+                <span>{copied ? 'Copied' : 'Copy'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsFullscreen(false)}
+                aria-label="Exit full screen"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:text-white liquid-glass-pill rounded-full"
+              >
+                <Minimize2 className="w-4 h-4" style={{ color: 'var(--glass-accent)' }} />
+                <span>Exit (Esc)</span>
+              </button>
+            </div>
+          </div>
+          <div className="flex-1 overflow-auto my-4 rounded-2xl liquid-glass p-6 bg-black/65">
+            <pre className="text-sm sm:text-base leading-[1.7] font-mono text-slate-100">
+              {highlightedHtml ? (
+                <code
+                  className={`hljs ${className || ''}`}
+                  dangerouslySetInnerHTML={{ __html: highlightedHtml }}
+                />
+              ) : (
+                <code className={className}>{rawCode}</code>
+              )}
+            </pre>
+          </div>
+          <div className="text-center text-xs text-zinc-500 font-mono">
+            Press Esc or click Exit to return to chat.
+          </div>
+        </div>
+      )}
+    </>
   );
 }
 

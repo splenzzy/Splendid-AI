@@ -145,7 +145,15 @@ export default function App() {
     updatedAt: 0,
   });
 
-  const [intelligenceMode, setIntelligenceMode] = useState<IntelligenceMode>('auto');
+  const [intelligenceMode, setIntelligenceMode] = useState<IntelligenceMode>(() => {
+    try {
+      const saved = localStorage.getItem('splendid_ai_intelligence_mode_v1');
+      if (saved === 'auto' || saved === 'council' || saved === 'compare' || saved === 'manual') {
+        return saved;
+      }
+    } catch {}
+    return 'auto';
+  });
   const [glassAccent, setGlassAccent] = useState<GlassAccentId>(() => loadSavedGlassAccent());
   const [persona, setPersona] = useState<PersonaPresetId>(() => {
     try {
@@ -164,11 +172,25 @@ export default function App() {
     }
     return 'general';
   });
-  const [selectedModel, setSelectedModel] = useState<string>('gemini-4-hydrogen');
-  const [compareModels, setCompareModels] = useState<string[]>([
-    'gemini-4-hydrogen',
-    'openai/gpt-oss-120b',
-  ]);
+  const [selectedModel, setSelectedModel] = useState<string>(() => {
+    try {
+      const saved = localStorage.getItem('splendid_ai_selected_model_v1');
+      if (saved) return saved;
+    } catch {}
+    return 'gemini-4-hydrogen';
+  });
+  const [compareModels, setCompareModels] = useState<string[]>(() => {
+    try {
+      const saved = localStorage.getItem('splendid_ai_compare_models_v1');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          return parsed;
+        }
+      }
+    } catch {}
+    return ['gemini-4-hydrogen', 'openai/gpt-oss-120b'];
+  });
 
   const [isSending, setIsSending] = useState(false);
   const [hasComposerDraft, setHasComposerDraft] = useState(false);
@@ -230,6 +252,24 @@ export default function App() {
       // Ignore storage error
     }
   }, [persona]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('splendid_ai_intelligence_mode_v1', intelligenceMode);
+    } catch {}
+  }, [intelligenceMode]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('splendid_ai_selected_model_v1', selectedModel);
+    } catch {}
+  }, [selectedModel]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('splendid_ai_compare_models_v1', JSON.stringify(compareModels));
+    } catch {}
+  }, [compareModels]);
 
   const handleChangePersona = useCallback(
     (nextPersona: PersonaPresetId) => {
