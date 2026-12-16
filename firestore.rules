@@ -22,10 +22,12 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function isVerifiedSignedIn() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
     function isVerifiedOwner(userId) {
-      return isSignedIn()
-        && request.auth.uid == userId
-        && request.auth.token.email_verified == true;
+      return isVerifiedSignedIn() && request.auth.uid == userId;
     }
 
     function isValidTagList(tags) {
@@ -48,16 +50,91 @@ service cloud.firestore {
     }
 
     function isValidChat(data) {
-      return data.keys().hasAll(['id', 'userId', 'title', 'messages', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'userId', 'title', 'messages', 'pinned', 'tags', 'createdAt', 'updatedAt'])
+      return data.keys().hasAll(['id', 'userId', 'title', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id',
+          'userId',
+          'title',
+          'messages',
+          'pinned',
+          'tags',
+          'messageCount',
+          'bookmarkCount',
+          'lastMessagePreview',
+          'createdAt',
+          'updatedAt'
+        ])
         && isValidId(data.id)
         && isValidId(data.userId)
         && data.userId == request.auth.uid
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
-        && data.messages is list && data.messages.size() <= 150
-        && (data.messages.size() == 0 || data.messages[0] is map)
+        && (!('messages' in data) || (
+          data.messages is list
+          && data.messages.size() <= 150
+          && (data.messages.size() == 0 || data.messages[0] is map)
+        ))
         && (!('pinned' in data) || data.pinned is bool)
         && (!('tags' in data) || isValidTagList(data.tags))
+        && (!('messageCount' in data) || (data.messageCount is int && data.messageCount >= 0 && data.messageCount <= 50000))
+        && (!('bookmarkCount' in data) || (data.bookmarkCount is int && data.bookmarkCount >= 0 && data.bookmarkCount <= 50000))
+        && (!('lastMessagePreview' in data) || (data.lastMessagePreview is string && data.lastMessagePreview.size() <= 240))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMessage(data) {
+      return data.keys().hasAll(['id', 'chatId', 'userId', 'role', 'content', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id',
+          'chatId',
+          'userId',
+          'role',
+          'content',
+          'attachments',
+          'modelId',
+          'modelLabel',
+          'provider',
+          'routeReason',
+          'fallbackUsed',
+          'citations',
+          'searchProvider',
+          'tavilyUsed',
+          'latencyMs',
+          'councilDrafts',
+          'compareResults',
+          'imageUrl',
+          'imagePrompt',
+          'followUps',
+          'error',
+          'tags',
+          'bookmarked',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.chatId)
+        && isValidId(data.userId)
+        && data.userId == request.auth.uid
+        && data.role is string && data.role in ['user', 'assistant']
+        && data.content is string && data.content.size() <= 60000
+        && (!('attachments' in data) || (data.attachments is list && data.attachments.size() <= 4 && (data.attachments.size() == 0 || data.attachments[0] is map)))
+        && (!('modelId' in data) || (data.modelId is string && data.modelId.size() <= 128))
+        && (!('modelLabel' in data) || (data.modelLabel is string && data.modelLabel.size() <= 160))
+        && (!('provider' in data) || (data.provider is string && data.provider.size() <= 64))
+        && (!('routeReason' in data) || (data.routeReason is string && data.routeReason.size() <= 300))
+        && (!('fallbackUsed' in data) || data.fallbackUsed is bool)
+        && (!('citations' in data) || (data.citations is list && data.citations.size() <= 10 && (data.citations.size() == 0 || data.citations[0] is map)))
+        && (!('searchProvider' in data) || (data.searchProvider is string && data.searchProvider.size() <= 64))
+        && (!('tavilyUsed' in data) || data.tavilyUsed is bool)
+        && (!('latencyMs' in data) || ((data.latencyMs is int || data.latencyMs is float) && data.latencyMs >= 0 && data.latencyMs <= 600000))
+        && (!('councilDrafts' in data) || (data.councilDrafts is list && data.councilDrafts.size() <= 6 && (data.councilDrafts.size() == 0 || data.councilDrafts[0] is map)))
+        && (!('compareResults' in data) || (data.compareResults is list && data.compareResults.size() <= 4 && (data.compareResults.size() == 0 || data.compareResults[0] is map)))
+        && (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 750000))
+        && (!('imagePrompt' in data) || (data.imagePrompt is string && data.imagePrompt.size() <= 2000))
+        && (!('followUps' in data) || (data.followUps is list && data.followUps.size() <= 3 && (data.followUps.size() == 0 || (data.followUps[0] is string && data.followUps[0].size() <= 160))))
+        && (!('error' in data) || (data.error is string && data.error.size() <= 2000))
+        && (!('tags' in data) || isValidTagList(data.tags))
+        && (!('bookmarked' in data) || data.bookmarked is bool)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -104,6 +181,15 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    // Collection-group read-only access for user-scoped bookmarked messages query
+    match /{path=**}/messages/{messageId} {
+      allow get: if isVerifiedSignedIn()
+        && isValidId(messageId)
+        && (resource == null || existing().userId == request.auth.uid);
+      allow list: if isVerifiedSignedIn()
+        && existing().userId == request.auth.uid;
+    }
+
     match /users/{userId}/chats/{chatId} {
       allow get: if isValidId(userId) && isValidId(chatId) && isVerifiedOwner(userId) && (resource == null || existing().userId == request.auth.uid);
       allow list: if isVerifiedOwner(userId) && existing().userId == request.auth.uid;
@@ -122,8 +208,59 @@ service cloud.firestore {
         && incoming().userId == existing().userId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'messages', 'pinned', 'tags', 'updatedAt']);
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title',
+          'messages',
+          'pinned',
+          'tags',
+          'messageCount',
+          'bookmarkCount',
+          'lastMessagePreview',
+          'updatedAt'
+        ]);
       allow delete: if isValidId(userId) && isValidId(chatId) && isVerifiedOwner(userId) && existing().userId == request.auth.uid;
+
+      match /messages/{messageId} {
+        allow get: if isValidId(userId)
+          && isValidId(chatId)
+          && isValidId(messageId)
+          && isVerifiedOwner(userId)
+          && (resource == null || existing().userId == request.auth.uid);
+        allow list: if isVerifiedOwner(userId) && existing().userId == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(chatId)
+          && isValidId(messageId)
+          && isVerifiedOwner(userId)
+          && isValidMessage(incoming())
+          && incoming().id == messageId
+          && incoming().chatId == chatId
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && getAfter(/databases/$(database)/documents/users/$(userId)/chats/$(chatId)).data.userId == request.auth.uid;
+        allow update: if isValidId(userId)
+          && isValidId(chatId)
+          && isValidId(messageId)
+          && isVerifiedOwner(userId)
+          && isValidMessage(incoming())
+          && incoming().id == existing().id
+          && incoming().chatId == existing().chatId
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'content',
+            'bookmarked',
+            'tags',
+            'followUps',
+            'updatedAt'
+          ])
+          && get(/databases/$(database)/documents/users/$(userId)/chats/$(chatId)).data.userId == request.auth.uid;
+        allow delete: if isValidId(userId)
+          && isValidId(chatId)
+          && isValidId(messageId)
+          && isVerifiedOwner(userId)
+          && existing().userId == request.auth.uid;
+      }
     }
 
     match /users/{userId}/memories/{memoryId} {

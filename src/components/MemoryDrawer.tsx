@@ -16,6 +16,9 @@ interface MemoryDrawerProps {
   isOpen: boolean;
   onClose: () => void;
   memories: MemoryItem[];
+  hasMoreMemories?: boolean;
+  loadingMoreMemories?: boolean;
+  onLoadMoreMemories?: () => void;
   onAddMemory: (content: string, category: MemoryCategory) => Promise<void>;
   onUpdateMemory: (id: string, content: string, category: MemoryCategory) => Promise<void>;
   onDeleteMemory: (id: string) => Promise<void>;
@@ -34,6 +37,9 @@ export function MemoryDrawer({
   isOpen,
   onClose,
   memories,
+  hasMoreMemories = false,
+  loadingMoreMemories = false,
+  onLoadMoreMemories,
   onAddMemory,
   onUpdateMemory,
   onDeleteMemory,
@@ -330,6 +336,16 @@ export function MemoryDrawer({
                 </div>
               );
             })
+            )}
+            {hasMoreMemories && onLoadMoreMemories && (
+              <button
+                type="button"
+                disabled={loadingMoreMemories}
+                onClick={onLoadMoreMemories}
+                className="w-full py-2 px-3 rounded-full liquid-glass-pill text-xs font-medium text-slate-300 hover:text-white disabled:opacity-50"
+              >
+                {loadingMoreMemories ? 'Loading memories...' : 'Load older memories'}
+              </button>
             )}
           </div>
         </div>

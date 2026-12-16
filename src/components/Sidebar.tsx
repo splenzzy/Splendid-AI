@@ -58,7 +58,13 @@ interface SidebarProps {
   onDeleteChat: (chatId: string) => void;
   onTogglePinChat: (chatId: string) => void;
   onUpdateChatTags: (chatId: string, tags: TagItem[]) => void;
+  hasMoreChats?: boolean;
+  loadingMoreChats?: boolean;
+  onLoadMoreChats?: () => void;
   templates: PromptTemplate[];
+  hasMoreTemplates?: boolean;
+  loadingMoreTemplates?: boolean;
+  onLoadMoreTemplates?: () => void;
   onAddTemplate: (data: {
     title: string;
     content: string;
@@ -129,7 +135,13 @@ export function Sidebar({
   onDeleteChat,
   onTogglePinChat,
   onUpdateChatTags,
+  hasMoreChats = false,
+  loadingMoreChats = false,
+  onLoadMoreChats,
   templates,
+  hasMoreTemplates = false,
+  loadingMoreTemplates = false,
+  onLoadMoreTemplates,
   onAddTemplate,
   onUpdateTemplate,
   onDeleteTemplate,
@@ -211,7 +223,12 @@ export function Sidebar({
     : null;
 
   const totalMessageCount = useMemo(
-    () => chats.reduce((sum, c) => sum + (c.messages?.length || 0), 0),
+    () =>
+      chats.reduce(
+        (sum, c) =>
+          sum + (typeof c.messageCount === 'number' ? c.messageCount : c.messages?.length || 0),
+        0
+      ),
     [chats]
   );
 
@@ -507,9 +524,10 @@ export function Sidebar({
                     const primaryColor = combinedTags[0]
                       ? getTagColorStyle(combinedTags[0].color)
                       : null;
-                    const chatBookmarkCount = (chat.messages || []).filter(
-                      (m) => m.bookmarked
-                    ).length;
+                    const chatBookmarkCount =
+                      typeof chat.bookmarkCount === 'number'
+                        ? chat.bookmarkCount
+                        : (chat.messages || []).filter((m) => m.bookmarked).length;
 
                     return (
                       <div key={chat.id} className="space-y-1">
@@ -694,6 +712,16 @@ export function Sidebar({
                           )}
                           <div className="space-y-1">{unpinnedList.map(renderChatRow)}</div>
                         </div>
+                      )}
+                      {hasMoreChats && onLoadMoreChats && (
+                        <button
+                          type="button"
+                          disabled={loadingMoreChats}
+                          onClick={onLoadMoreChats}
+                          className="w-full py-1.5 px-3 rounded-full liquid-glass-pill text-[11px] font-medium text-slate-300 hover:text-white disabled:opacity-50"
+                        >
+                          {loadingMoreChats ? 'Loading chats...' : 'Load older chats'}
+                        </button>
                       )}
                     </>
                   );
@@ -952,6 +980,16 @@ export function Sidebar({
                     </div>
                   );
                 })}
+                {hasMoreTemplates && onLoadMoreTemplates && (
+                  <button
+                    type="button"
+                    disabled={loadingMoreTemplates}
+                    onClick={onLoadMoreTemplates}
+                    className="w-full py-1.5 px-3 rounded-full liquid-glass-pill text-[11px] font-medium text-slate-300 hover:text-white disabled:opacity-50"
+                  >
+                    {loadingMoreTemplates ? 'Loading templates...' : 'Load more templates'}
+                  </button>
+                )}
               </div>
             )}
           </>

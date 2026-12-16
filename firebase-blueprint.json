@@ -2,7 +2,7 @@
   "entities": {
     "Chat": {
       "title": "Chat",
-      "description": "A user conversation thread containing title, message history, and server timestamps.",
+      "description": "Lightweight user conversation header containing title, counters, preview, and timestamps. Messages are stored in the messages subcollection (with optional legacy messages array fallback).",
       "type": "object",
       "properties": {
         "id": {
@@ -25,7 +25,20 @@
         },
         "messages": {
           "type": "array",
-          "description": "Bounded list of chat messages (max 150 items per chat document), including optional per-message tags and bookmark state"
+          "description": "Optional legacy embedded messages array kept only for backwards compatibility on un-migrated threads (max 150)"
+        },
+        "messageCount": {
+          "type": "integer",
+          "description": "Total number of messages in this chat's messages subcollection"
+        },
+        "bookmarkCount": {
+          "type": "integer",
+          "description": "Total number of bookmarked messages in this chat"
+        },
+        "lastMessagePreview": {
+          "type": "string",
+          "description": "Short truncated preview of the latest message for sidebar search and display",
+          "maxLength": 240
         },
         "pinned": {
           "type": "boolean",
@@ -46,7 +59,134 @@
           "description": "Server last-updated timestamp"
         }
       },
-      "required": ["id", "userId", "title", "messages", "createdAt", "updatedAt"]
+      "required": ["id", "userId", "title", "createdAt", "updatedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "An individual message belonging to a user's chat thread, stored in the messages subcollection so unopened chats never load full message payloads.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique message identifier",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "chatId": {
+          "type": "string",
+          "description": "Parent chat thread identifier",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "role": {
+          "type": "string",
+          "description": "Message author role",
+          "enum": ["user", "assistant"],
+          "maxLength": 16
+        },
+        "content": {
+          "type": "string",
+          "description": "Markdown text body of the message",
+          "maxLength": 60000
+        },
+        "attachments": {
+          "type": "array",
+          "description": "Attachment metadata (max 4)"
+        },
+        "modelId": {
+          "type": "string",
+          "description": "Model identifier",
+          "maxLength": 128
+        },
+        "modelLabel": {
+          "type": "string",
+          "description": "Human-readable model label",
+          "maxLength": 160
+        },
+        "provider": {
+          "type": "string",
+          "description": "AI provider slug",
+          "maxLength": 64
+        },
+        "routeReason": {
+          "type": "string",
+          "description": "Smart router explanation",
+          "maxLength": 300
+        },
+        "fallbackUsed": {
+          "type": "boolean",
+          "description": "Whether automatic failsafe fallback was used"
+        },
+        "citations": {
+          "type": "array",
+          "description": "Web search citations (max 10)"
+        },
+        "searchProvider": {
+          "type": "string",
+          "description": "Search provider identifier",
+          "maxLength": 64
+        },
+        "tavilyUsed": {
+          "type": "boolean",
+          "description": "Whether Tavily search grounded this response"
+        },
+        "latencyMs": {
+          "type": "number",
+          "description": "Response latency in milliseconds"
+        },
+        "councilDrafts": {
+          "type": "array",
+          "description": "Council draft entries (max 6)"
+        },
+        "compareResults": {
+          "type": "array",
+          "description": "Side-by-side comparison entries (max 4)"
+        },
+        "imageUrl": {
+          "type": "string",
+          "description": "Compressed image data URL or image link",
+          "maxLength": 750000
+        },
+        "imagePrompt": {
+          "type": "string",
+          "description": "Prompt used for image generation",
+          "maxLength": 2000
+        },
+        "followUps": {
+          "type": "array",
+          "description": "Suggested follow-up prompts (max 3)"
+        },
+        "error": {
+          "type": "string",
+          "description": "Error message if generation failed",
+          "maxLength": 2000
+        },
+        "bookmarked": {
+          "type": "boolean",
+          "description": "Whether the message is bookmarked"
+        },
+        "tags": {
+          "type": "array",
+          "description": "Bounded list of color-coded category tags (max 10)"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp"
+        }
+      },
+      "required": ["id", "chatId", "userId", "role", "content", "createdAt", "updatedAt"]
     },
     "Memory": {
       "title": "Memory",
@@ -192,15 +332,19 @@
   "firestore": {
     "/users/{userId}/chats/{chatId}": {
       "schema": { "$ref": "#/entities/Chat" },
-      "description": "User-scoped conversation documents ordered by updatedAt descending"
+      "description": "User-scoped slim conversation header documents ordered by pinned descending and updatedAt descending"
+    },
+    "/users/{userId}/chats/{chatId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "User-scoped individual messages within a chat thread, paginated descending by createdAt"
     },
     "/users/{userId}/memories/{memoryId}": {
       "schema": { "$ref": "#/entities/Memory" },
-      "description": "User-scoped long-term AI memories injected into system prompts across all chats"
+      "description": "User-scoped long-term AI memories ordered by updatedAt descending"
     },
     "/users/{userId}/templates/{templateId}": {
       "schema": { "$ref": "#/entities/PromptTemplate" },
-      "description": "User-scoped reusable prompt templates organized by category"
+      "description": "User-scoped reusable prompt templates ordered by updatedAt descending"
     },
     "/users/{userId}/settings/{settingId}": {
       "schema": { "$ref": "#/entities/UserSetting" },

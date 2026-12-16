@@ -250,6 +250,7 @@ export function filterChatsByTagAndQuery(
     if (!q) return true;
     return (
       chat.title.toLowerCase().includes(q) ||
+      (chat.lastMessagePreview || '').toLowerCase().includes(q) ||
       chatAllTags.some((t) => t.label.toLowerCase().includes(q)) ||
       (chat.messages || []).some(
         (m) =>

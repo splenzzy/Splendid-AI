@@ -1,17 +1,26 @@
 import {
   collection,
+  collectionGroup,
   deleteDoc,
+  deleteField,
   doc,
-  getDoc,
+  documentId,
   getDocs,
   limit,
   onSnapshot,
+  orderBy,
   query,
+  QueryConstraint,
+  QueryDocumentSnapshot,
   serverTimestamp,
   setDoc,
+  startAfter,
   Timestamp,
   updateDoc,
   where,
+  writeBatch,
+  type DocumentData,
+  type WriteBatch,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../firebase.js';
 import type {
@@ -26,6 +35,13 @@ import type {
 } from '../types';
 import { sanitizeTags } from '../utils/tags';
 
+export const CHATS_PAGE_SIZE = 20;
+export const MESSAGES_PAGE_SIZE = 40;
+export const MEMORIES_PAGE_SIZE = 25;
+export const TEMPLATES_PAGE_SIZE = 25;
+export const BOOKMARKS_PAGE_SIZE = 25;
+const MAX_BATCH_OPS = 420;
+
 const LOCAL_CHATS_KEY = 'splendid_ai_chats_v1';
 const LOCAL_MEMORIES_KEY = 'splendid_ai_memories_v1';
 const LOCAL_TEMPLATES_KEY = 'splendid_ai_templates_v1';
@@ -33,84 +49,234 @@ const LOCAL_TEMPLATES_SEEDED_KEY = 'splendid_ai_templates_seeded_v1';
 const LOCAL_CUSTOM_INSTRUCTIONS_KEY = 'splendid_ai_custom_instructions_v1';
 export const LOCAL_USER_ID = 'local-workspace';
 
+export type PageCursor = QueryDocumentSnapshot<DocumentData> | null;
+
+export interface PagedChatsResult {
+  chats: ChatThread[];
+  hasMore: boolean;
+  cursor: PageCursor;
+}
+
+export interface PagedMessagesResult {
+  messages: ChatMessage[];
+  hasMore: boolean;
+  cursor: PageCursor;
+}
+
+export interface PagedMemoriesResult {
+  memories: MemoryItem[];
+  hasMore: boolean;
+  cursor: PageCursor;
+}
+
+export interface PagedTemplatesResult {
+  templates: PromptTemplate[];
+  hasMore: boolean;
+  cursor: PageCursor;
+}
+
+export interface RemoteBookmarkItem {
+  chatId: string;
+  message: ChatMessage;
+}
+
+export interface PagedBookmarksResult {
+  items: RemoteBookmarkItem[];
+  hasMore: boolean;
+  cursor: PageCursor;
+}
+
 export function createId(prefix = 'id'): string {
   const rand = Math.random().toString(36).slice(2, 10);
   return `${prefix}_${Date.now()}_${rand}`.replace(/[^a-zA-Z0-9_-]/g, '');
 }
 
+function createIndexedBatchId(prefix: string, baseTs: number, index: number): string {
+  const seq = String(index).padStart(4, '0');
+  const rand = Math.random().toString(36).slice(2, 7);
+  return `${prefix}_${baseTs}_${seq}_${rand}`.replace(/[^a-zA-Z0-9_-]/g, '');
+}
+
 function toMillis(val: unknown): number {
   if (typeof val === 'number') return val;
   if (val instanceof Timestamp) return val.toMillis();
-  if (val && typeof val === 'object' && 'toMillis' in val && typeof (val as { toMillis: () => number }).toMillis === 'function') {
+  if (
+    val &&
+    typeof val === 'object' &&
+    'toMillis' in val &&
+    typeof (val as { toMillis: () => number }).toMillis === 'function'
+  ) {
     return (val as { toMillis: () => number }).toMillis();
   }
   return Date.now();
 }
 
-/**
- * Strips oversized inline base64 dataUrls before writing to Firestore to stay well within 1MB document limits.
- */
-function sanitizeMessagesForFirestore(messages: ChatMessage[]): Record<string, unknown>[] {
-  return messages.slice(-150).map((msg) => {
-    const clean: Record<string, unknown> = {
-      id: msg.id,
-      role: msg.role,
-      content: (msg.content || '').slice(0, 60000),
-      createdAt: msg.createdAt || Date.now(),
-    };
+function sanitizeFirestoreId(id: string, prefix = 'chat'): string {
+  const cleaned = String(id || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
+  return cleaned || createId(prefix);
+}
 
-    if (msg.attachments?.length) {
-      clean.attachments = msg.attachments.map((att) => ({
-        id: att.id,
-        name: att.name,
-        mimeType: att.mimeType,
-        type: att.type,
-        size: att.size,
-      }));
+function isMissingIndexError(err: unknown): boolean {
+  const code = (err as { code?: string })?.code || '';
+  const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+  return code === 'failed-precondition' || msg.includes('requires an index');
+}
+
+function isNotFoundError(err: unknown): boolean {
+  const code = (err as { code?: string })?.code || '';
+  const msg = err instanceof Error ? err.message : '';
+  return code === 'not-found' || msg.includes('No document to update');
+}
+
+async function commitBatchChunks(
+  ops: Array<(batch: WriteBatch) => void>,
+  operationType: string,
+  path: string
+): Promise<void> {
+  if (!db || ops.length === 0) return;
+  for (let i = 0; i < ops.length; i += MAX_BATCH_OPS) {
+    const chunk = ops.slice(i, i + MAX_BATCH_OPS);
+    const batch = writeBatch(db);
+    for (const fn of chunk) {
+      fn(batch);
     }
-    if (msg.modelId) clean.modelId = msg.modelId;
-    if (msg.modelLabel) clean.modelLabel = msg.modelLabel;
-    if (msg.provider) clean.provider = msg.provider;
-    if (msg.routeReason) clean.routeReason = msg.routeReason;
-    if (typeof msg.fallbackUsed === 'boolean') clean.fallbackUsed = msg.fallbackUsed;
-    if (msg.citations?.length) clean.citations = msg.citations.slice(0, 10);
-    if (msg.searchProvider) clean.searchProvider = msg.searchProvider;
-    if (typeof msg.tavilyUsed === 'boolean') clean.tavilyUsed = msg.tavilyUsed;
-    if (typeof msg.latencyMs === 'number') clean.latencyMs = msg.latencyMs;
-    if (msg.councilDrafts?.length) {
-      clean.councilDrafts = msg.councilDrafts.map((d) => ({
-        modelId: d.modelId,
-        modelLabel: d.modelLabel,
-        provider: d.provider,
-        text: (d.text || '').slice(0, 20000),
-        latencyMs: d.latencyMs || 0,
-        status: d.status,
-        ...(d.error ? { error: d.error } : {}),
-      }));
+    try {
+      await batch.commit();
+    } catch (err) {
+      handleFirestoreError(err, operationType, path);
     }
-    if (msg.compareResults?.length) {
-      clean.compareResults = msg.compareResults.map((r) => ({
-        modelId: r.modelId,
-        modelLabel: r.modelLabel,
-        provider: r.provider,
-        text: (r.text || '').slice(0, 20000),
-        latencyMs: r.latencyMs || 0,
-        ...(r.error ? { error: r.error } : {}),
-      }));
-    }
-    if (msg.imageUrl) clean.imageUrl = msg.imageUrl;
-    if (msg.imagePrompt) clean.imagePrompt = msg.imagePrompt;
-    if (msg.followUps?.length) {
-      clean.followUps = msg.followUps
-        .filter((f) => typeof f === 'string' && f.trim().length > 0)
-        .slice(0, 3)
-        .map((f) => f.trim().slice(0, 140));
-    }
-    if (msg.error) clean.error = msg.error;
-    if (typeof msg.bookmarked === 'boolean') clean.bookmarked = msg.bookmarked;
-    if (msg.tags?.length) clean.tags = sanitizeTags(msg.tags);
-    return clean;
-  });
+  }
+}
+
+export function buildLastMessagePreview(messages: ChatMessage[]): string {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msg = messages[i];
+    const text = (msg.content || msg.imagePrompt || '').replace(/\s+/g, ' ').trim();
+    if (text) return text.slice(0, 220);
+  }
+  return '';
+}
+
+export function computeChatSummaryFields(messages: ChatMessage[]): {
+  messageCount: number;
+  bookmarkCount: number;
+  lastMessagePreview: string;
+} {
+  return {
+    messageCount: Math.max(0, messages.length),
+    bookmarkCount: messages.reduce((sum, m) => sum + (m.bookmarked ? 1 : 0), 0),
+    lastMessagePreview: buildLastMessagePreview(messages),
+  };
+}
+
+function sanitizeSingleMessageForFirestore(
+  uid: string,
+  chatId: string,
+  msg: ChatMessage,
+  safeMessageId?: string
+): Record<string, unknown> {
+  const cleanId = safeMessageId || sanitizeFirestoreId(msg.id, 'msg');
+  const clean: Record<string, unknown> = {
+    id: cleanId,
+    chatId,
+    userId: uid,
+    role: msg.role === 'user' ? 'user' : 'assistant',
+    content: (msg.content || '').slice(0, 60000),
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  if (msg.attachments?.length) {
+    clean.attachments = msg.attachments.slice(0, 4).map((att) => ({
+      id: att.id,
+      name: String(att.name || '').slice(0, 200),
+      mimeType: String(att.mimeType || 'application/octet-stream').slice(0, 120),
+      type: att.type === 'image' ? 'image' : 'document',
+      size: Number(att.size) || 0,
+    }));
+  }
+  if (msg.modelId) clean.modelId = String(msg.modelId).slice(0, 128);
+  if (msg.modelLabel) clean.modelLabel = String(msg.modelLabel).slice(0, 160);
+  if (msg.provider) clean.provider = String(msg.provider).slice(0, 64);
+  if (msg.routeReason) clean.routeReason = String(msg.routeReason).slice(0, 300);
+  if (typeof msg.fallbackUsed === 'boolean') clean.fallbackUsed = msg.fallbackUsed;
+  if (msg.citations?.length) clean.citations = msg.citations.slice(0, 10);
+  if (msg.searchProvider) clean.searchProvider = String(msg.searchProvider).slice(0, 64);
+  if (typeof msg.tavilyUsed === 'boolean') clean.tavilyUsed = msg.tavilyUsed;
+  if (typeof msg.latencyMs === 'number' && Number.isFinite(msg.latencyMs)) {
+    clean.latencyMs = Math.max(0, Math.min(600000, msg.latencyMs));
+  }
+  if (msg.councilDrafts?.length) {
+    clean.councilDrafts = msg.councilDrafts.slice(0, 6).map((d) => ({
+      modelId: String(d.modelId || '').slice(0, 128),
+      modelLabel: String(d.modelLabel || '').slice(0, 160),
+      provider: String(d.provider || '').slice(0, 64),
+      text: (d.text || '').slice(0, 20000),
+      latencyMs: Number(d.latencyMs) || 0,
+      status: d.status,
+      ...(d.error ? { error: String(d.error).slice(0, 1000) } : {}),
+    }));
+  }
+  if (msg.compareResults?.length) {
+    clean.compareResults = msg.compareResults.slice(0, 4).map((r) => ({
+      modelId: String(r.modelId || '').slice(0, 128),
+      modelLabel: String(r.modelLabel || '').slice(0, 160),
+      provider: String(r.provider || '').slice(0, 64),
+      text: (r.text || '').slice(0, 20000),
+      latencyMs: Number(r.latencyMs) || 0,
+      ...(r.error ? { error: String(r.error).slice(0, 1000) } : {}),
+    }));
+  }
+  if (msg.imageUrl && msg.imageUrl.length <= 750000) {
+    clean.imageUrl = msg.imageUrl;
+  }
+  if (msg.imagePrompt) clean.imagePrompt = String(msg.imagePrompt).slice(0, 2000);
+  if (msg.followUps?.length) {
+    clean.followUps = msg.followUps
+      .filter((f) => typeof f === 'string' && f.trim().length > 0)
+      .slice(0, 3)
+      .map((f) => f.trim().slice(0, 160));
+  }
+  if (msg.error) clean.error = String(msg.error).slice(0, 2000);
+  if (typeof msg.bookmarked === 'boolean') clean.bookmarked = msg.bookmarked;
+  if (msg.tags?.length) clean.tags = sanitizeTags(msg.tags, 10);
+
+  return clean;
+}
+
+function mapDocToMessage(
+  docSnap: QueryDocumentSnapshot<DocumentData>,
+  fallbackUid: string
+): ChatMessage {
+  const data = docSnap.data();
+  const chatIdFromPath = docSnap.ref.parent.parent?.id;
+  return {
+    id: data.id || docSnap.id,
+    chatId: data.chatId || chatIdFromPath,
+    userId: data.userId || fallbackUid,
+    role: data.role === 'user' ? 'user' : 'assistant',
+    content: data.content || '',
+    attachments: Array.isArray(data.attachments) ? data.attachments : undefined,
+    modelId: data.modelId,
+    modelLabel: data.modelLabel,
+    provider: data.provider,
+    routeReason: data.routeReason,
+    fallbackUsed: typeof data.fallbackUsed === 'boolean' ? data.fallbackUsed : undefined,
+    citations: Array.isArray(data.citations) ? data.citations : undefined,
+    searchProvider: data.searchProvider,
+    tavilyUsed: typeof data.tavilyUsed === 'boolean' ? data.tavilyUsed : undefined,
+    latencyMs: typeof data.latencyMs === 'number' ? data.latencyMs : undefined,
+    councilDrafts: Array.isArray(data.councilDrafts) ? data.councilDrafts : undefined,
+    compareResults: Array.isArray(data.compareResults) ? data.compareResults : undefined,
+    imageUrl: data.imageUrl,
+    imagePrompt: data.imagePrompt,
+    followUps: Array.isArray(data.followUps) ? data.followUps : undefined,
+    error: data.error,
+    bookmarked: Boolean(data.bookmarked),
+    tags: Array.isArray(data.tags) ? sanitizeTags(data.tags, 10) : undefined,
+    createdAt: toMillis(data.createdAt),
+    updatedAt: toMillis(data.updatedAt),
+  };
 }
 
 function sortChatsList(list: ChatThread[]): ChatThread[] {
@@ -159,7 +325,14 @@ function loadUserChatsMirror(uid: string): ChatThread[] {
 
 function saveUserChatsMirror(uid: string, chats: ChatThread[]): void {
   try {
-    localStorage.setItem(userChatsMirrorKey(uid), JSON.stringify(sortChatsList(chats).slice(0, 100)));
+    // Keep only compact cached messages for the most recent 12 chats so localStorage never overflows
+    const compact = sortChatsList(chats)
+      .slice(0, 60)
+      .map((c, idx) => ({
+        ...c,
+        messages: idx < 12 ? (c.messages || []).slice(-60) : [],
+      }));
+    localStorage.setItem(userChatsMirrorKey(uid), JSON.stringify(compact));
   } catch {
     // Ignore storage quota overflow
   }
@@ -172,11 +345,6 @@ export function loadInitialCachedChats(): ChatThread[] {
     if (mirror.length > 0) return mirror;
   }
   return loadLocalChats();
-}
-
-function sanitizeFirestoreId(id: string, prefix = 'chat'): string {
-  const cleaned = String(id || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
-  return cleaned || createId(prefix);
 }
 
 // ---------- LocalStorage Helpers ----------
@@ -221,97 +389,259 @@ export function saveLocalMemories(memories: MemoryItem[]): void {
   }
 }
 
-// ---------- Firestore Subscriptions & CRUD ----------
-export function subscribeChats(
+// ---------- Paginated Chats & Messages Subscriptions ----------
+function mapDocToChatHeader(
+  d: QueryDocumentSnapshot<DocumentData>,
+  uid: string,
+  cachedMessagesById: Map<string, ChatMessage[]>
+): ChatThread {
+  const data = d.data();
+  const chatId = data.id || d.id;
+  const legacyMessages = Array.isArray(data.messages) ? (data.messages as ChatMessage[]) : [];
+  const cachedMessages = cachedMessagesById.get(chatId) || [];
+  const messages = legacyMessages.length > 0 ? legacyMessages : cachedMessages;
+
+  return {
+    id: chatId,
+    userId: data.userId || uid,
+    title: data.title || 'Untitled Chat',
+    messages,
+    messageCount:
+      typeof data.messageCount === 'number'
+        ? data.messageCount
+        : legacyMessages.length > 0
+        ? legacyMessages.length
+        : cachedMessages.length,
+    bookmarkCount:
+      typeof data.bookmarkCount === 'number'
+        ? data.bookmarkCount
+        : messages.reduce((sum, m) => sum + (m.bookmarked ? 1 : 0), 0),
+    lastMessagePreview:
+      typeof data.lastMessagePreview === 'string'
+        ? data.lastMessagePreview
+        : buildLastMessagePreview(messages),
+    messagesLoaded: legacyMessages.length > 0 || cachedMessages.length > 0,
+    pinned: Boolean(data.pinned),
+    tags: sanitizeTags(data.tags, 10),
+    createdAt: toMillis(data.createdAt),
+    updatedAt: toMillis(data.updatedAt),
+  };
+}
+
+export function subscribeChatsPage(
   uid: string | null,
-  onData: (chats: ChatThread[]) => void,
-  onSyncError?: (err: unknown) => void
+  onPage: (result: PagedChatsResult) => void,
+  onSyncError?: (err: unknown) => void,
+  pageSize = CHATS_PAGE_SIZE
 ): () => void {
   if (!uid || !db) {
-    onData(loadLocalChats());
+    onPage({ chats: loadLocalChats(), hasMore: false, cursor: null });
     return () => {};
   }
 
   const mirror = loadUserChatsMirror(uid);
   if (mirror.length > 0) {
-    onData(mirror);
+    onPage({ chats: mirror, hasMore: false, cursor: null });
   }
 
   const path = `users/${uid}/chats`;
-  // Equality filter on userId matches firestore.rules `allow list` without requiring a composite index
-  const q = query(collection(db, path), where('userId', '==', uid), limit(100));
+  let activeUnsub: (() => void) | null = null;
+  let cancelled = false;
 
-  return onSnapshot(
-    q,
-    (snapshot) => {
-      const chats: ChatThread[] = sortChatsList(
-        snapshot.docs.map((d) => {
-          const data = d.data();
-          return {
-            id: data.id || d.id,
-            userId: data.userId || uid,
-            title: data.title || 'Untitled Chat',
-            messages: Array.isArray(data.messages) ? data.messages : [],
-            pinned: Boolean(data.pinned),
-            tags: sanitizeTags(data.tags, 10),
-            createdAt: toMillis(data.createdAt),
-            updatedAt: toMillis(data.updatedAt),
-          };
-        })
+  const startSubscription = (useOrderedQuery: boolean) => {
+    const constraints: QueryConstraint[] = [where('userId', '==', uid)];
+    if (useOrderedQuery) {
+      constraints.push(
+        orderBy('pinned', 'desc'),
+        orderBy('updatedAt', 'desc'),
+        orderBy(documentId(), 'desc')
       );
-
-      // Avoid wiping cached mirror with an empty cache-only snapshot while offline
-      if (snapshot.metadata.fromCache && chats.length === 0 && mirror.length > 0) {
-        return;
-      }
-      saveUserChatsMirror(uid, chats);
-      onData(chats);
-    },
-    (err) => {
-      onSyncError?.(err);
-      handleFirestoreError(err, OperationType.LIST, path);
     }
-  );
+    constraints.push(limit(pageSize));
+    const q = query(collection(db!, path), ...constraints);
+
+    activeUnsub = onSnapshot(
+      q,
+      (snapshot) => {
+        if (cancelled) return;
+        const latestMirror = loadUserChatsMirror(uid);
+        const cachedMessagesById = new Map(
+          latestMirror.map((c) => [c.id, Array.isArray(c.messages) ? c.messages : []])
+        );
+
+        const chats = sortChatsList(
+          snapshot.docs.map((d) => mapDocToChatHeader(d, uid, cachedMessagesById))
+        );
+
+        if (snapshot.metadata.fromCache && chats.length === 0 && latestMirror.length > 0) {
+          return;
+        }
+        saveUserChatsMirror(uid, chats);
+        const lastDoc = snapshot.docs.length > 0 ? snapshot.docs[snapshot.docs.length - 1] : null;
+        onPage({
+          chats,
+          hasMore: useOrderedQuery && snapshot.docs.length === pageSize,
+          cursor: lastDoc,
+        });
+      },
+      (err) => {
+        if (cancelled) return;
+        if (useOrderedQuery && isMissingIndexError(err)) {
+          activeUnsub?.();
+          startSubscription(false);
+          return;
+        }
+        onSyncError?.(err);
+        handleFirestoreError(err, OperationType.LIST, path);
+      }
+    );
+  };
+
+  startSubscription(true);
+  return () => {
+    cancelled = true;
+    activeUnsub?.();
+  };
 }
 
-export function subscribeMemories(
+export async function loadMoreChats(
+  uid: string,
+  cursor: PageCursor,
+  pageSize = CHATS_PAGE_SIZE
+): Promise<PagedChatsResult> {
+  if (!uid || !db || !cursor) {
+    return { chats: [], hasMore: false, cursor: null };
+  }
+
+  const path = `users/${uid}/chats`;
+  try {
+    const q = query(
+      collection(db, path),
+      where('userId', '==', uid),
+      orderBy('pinned', 'desc'),
+      orderBy('updatedAt', 'desc'),
+      orderBy(documentId(), 'desc'),
+      startAfter(cursor),
+      limit(pageSize)
+    );
+    const snap = await getDocs(q);
+    const mirror = loadUserChatsMirror(uid);
+    const cachedById = new Map(mirror.map((c) => [c.id, c.messages || []]));
+    const chats = sortChatsList(snap.docs.map((d) => mapDocToChatHeader(d, uid, cachedById)));
+    const nextCursor = snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null;
+    return {
+      chats,
+      hasMore: snap.docs.length === pageSize,
+      cursor: nextCursor,
+    };
+  } catch (err) {
+    if (isMissingIndexError(err)) {
+      return { chats: [], hasMore: false, cursor: null };
+    }
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export function subscribeChatMessages(
   uid: string | null,
-  onData: (memories: MemoryItem[]) => void
+  chatId: string | null,
+  onPage: (result: PagedMessagesResult) => void,
+  onSyncError?: (err: unknown) => void,
+  pageSize = MESSAGES_PAGE_SIZE
 ): () => void {
-  if (!uid || !db) {
-    onData(loadLocalMemories());
+  if (!uid || !db || !chatId) {
     return () => {};
   }
 
-  const path = `users/${uid}/memories`;
-  const q = query(collection(db, path), where('userId', '==', uid), limit(100));
+  const safeChatId = sanitizeFirestoreId(chatId, 'chat');
+  const path = `users/${uid}/chats/${safeChatId}/messages`;
+  let activeUnsub: (() => void) | null = null;
+  let cancelled = false;
 
-  return onSnapshot(
-    q,
-    (snapshot) => {
-      const items: MemoryItem[] = snapshot.docs
-        .map((d) => {
-          const data = d.data();
-          return {
-            id: data.id || d.id,
-            userId: data.userId || uid,
-            content: data.content || '',
-            category: (data.category || 'fact') as MemoryCategory,
-            source: (data.source || 'auto') as 'auto' | 'manual',
-            createdAt: toMillis(data.createdAt),
-            updatedAt: toMillis(data.updatedAt),
-          };
-        })
-        .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
-      onData(items);
-    },
-    (err) => {
-      handleFirestoreError(err, OperationType.LIST, path);
+  const startSubscription = (useOrderedQuery: boolean) => {
+    const constraints: QueryConstraint[] = [where('userId', '==', uid)];
+    if (useOrderedQuery) {
+      constraints.push(orderBy('createdAt', 'desc'), orderBy(documentId(), 'desc'));
     }
-  );
+    constraints.push(limit(pageSize));
+    const q = query(collection(db!, path), ...constraints);
+
+    activeUnsub = onSnapshot(
+      q,
+      (snapshot) => {
+        if (cancelled) return;
+        const mapped = snapshot.docs.map((d) => mapDocToMessage(d, uid));
+        const chronological = useOrderedQuery
+          ? mapped.reverse()
+          : [...mapped].sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+        const oldestCursor =
+          snapshot.docs.length > 0 ? snapshot.docs[snapshot.docs.length - 1] : null;
+
+        onPage({
+          messages: chronological,
+          hasMore: useOrderedQuery && snapshot.docs.length === pageSize,
+          cursor: oldestCursor,
+        });
+      },
+      (err) => {
+        if (cancelled) return;
+        if (useOrderedQuery && isMissingIndexError(err)) {
+          activeUnsub?.();
+          startSubscription(false);
+          return;
+        }
+        onSyncError?.(err);
+        handleFirestoreError(err, OperationType.LIST, path);
+      }
+    );
+  };
+
+  startSubscription(true);
+  return () => {
+    cancelled = true;
+    activeUnsub?.();
+  };
 }
 
-export async function createChatRecord(
+export async function loadOlderChatMessages(
+  uid: string,
+  chatId: string,
+  cursor: PageCursor,
+  pageSize = MESSAGES_PAGE_SIZE
+): Promise<PagedMessagesResult> {
+  if (!uid || !db || !chatId || !cursor) {
+    return { messages: [], hasMore: false, cursor: null };
+  }
+
+  const safeChatId = sanitizeFirestoreId(chatId, 'chat');
+  const path = `users/${uid}/chats/${safeChatId}/messages`;
+  try {
+    const q = query(
+      collection(db, path),
+      where('userId', '==', uid),
+      orderBy('createdAt', 'desc'),
+      orderBy(documentId(), 'desc'),
+      startAfter(cursor),
+      limit(pageSize)
+    );
+    const snap = await getDocs(q);
+    const chronological = snap.docs.map((d) => mapDocToMessage(d, uid)).reverse();
+    const oldestCursor = snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null;
+    return {
+      messages: chronological,
+      hasMore: snap.docs.length === pageSize,
+      cursor: oldestCursor,
+    };
+  } catch (err) {
+    if (isMissingIndexError(err)) {
+      return { messages: [], hasMore: false, cursor: null };
+    }
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+// ---------- Batched Chat & Message Writes ----------
+export async function createChatWithMessages(
   uid: string | null,
   chat: ChatThread
 ): Promise<void> {
@@ -322,66 +652,212 @@ export async function createChatRecord(
   }
 
   const safeId = sanitizeFirestoreId(chat.id, 'chat');
+  const summary = computeChatSummaryFields(chat.messages);
   const existingMirror = loadUserChatsMirror(uid).filter((c) => c.id !== safeId);
-  saveUserChatsMirror(uid, [{ ...chat, id: safeId, userId: uid }, ...existingMirror]);
+  saveUserChatsMirror(uid, [
+    { ...chat, ...summary, id: safeId, userId: uid, messagesLoaded: true },
+    ...existingMirror,
+  ]);
 
-  const path = `users/${uid}/chats/${safeId}`;
-  try {
-    const cleanTags = sanitizeTags(chat.tags, 10);
-    await setDoc(doc(db, path), {
-      id: safeId,
-      userId: uid,
-      title: (chat.title?.trim() || 'New Chat').slice(0, 200),
-      messages: sanitizeMessagesForFirestore(chat.messages),
-      ...(typeof chat.pinned === 'boolean' ? { pinned: chat.pinned } : {}),
-      ...(cleanTags.length > 0 ? { tags: cleanTags } : {}),
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
+  const chatPath = `users/${uid}/chats/${safeId}`;
+  const cleanTags = sanitizeTags(chat.tags, 10);
+  const ops: Array<(batch: WriteBatch) => void> = [
+    (batch) => {
+      batch.set(doc(db!, chatPath), {
+        id: safeId,
+        userId: uid,
+        title: (chat.title?.trim() || 'New Chat').slice(0, 200),
+        messageCount: summary.messageCount,
+        bookmarkCount: summary.bookmarkCount,
+        lastMessagePreview: summary.lastMessagePreview,
+        ...(typeof chat.pinned === 'boolean' ? { pinned: chat.pinned } : {}),
+        ...(cleanTags.length > 0 ? { tags: cleanTags } : {}),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    },
+  ];
+
+  const baseTs = Date.now();
+  chat.messages.slice(-150).forEach((msg, idx) => {
+    const safeMsgId = sanitizeFirestoreId(msg.id || createIndexedBatchId('msg', baseTs, idx), 'msg');
+    const msgPath = `users/${uid}/chats/${safeId}/messages/${safeMsgId}`;
+    const payload = sanitizeSingleMessageForFirestore(uid, safeId, msg, safeMsgId);
+    ops.push((batch) => {
+      batch.set(doc(db!, msgPath), payload);
     });
-  } catch (err) {
-    handleFirestoreError(err, OperationType.CREATE, path);
-  }
+  });
+
+  await commitBatchChunks(ops, OperationType.CREATE, chatPath);
 }
 
-export async function updateChatRecord(
+export async function appendChatMessagesBatch(
   uid: string | null,
   chatId: string,
-  updates: { title?: string; messages?: ChatMessage[]; pinned?: boolean; tags?: TagItem[] }
+  newMessages: ChatMessage[],
+  fullMessages: ChatMessage[],
+  fallbackChat?: Partial<ChatThread>
 ): Promise<void> {
   if (!uid || !db) {
     const chats = loadLocalChats();
-    const updated = chats
-      .map((c) =>
-        c.id === chatId
-          ? {
-              ...c,
-              ...(updates.title !== undefined ? { title: updates.title.slice(0, 200) } : {}),
-              ...(updates.messages !== undefined ? { messages: updates.messages } : {}),
-              ...(updates.pinned !== undefined ? { pinned: Boolean(updates.pinned) } : {}),
-              ...(updates.tags !== undefined ? { tags: sanitizeTags(updates.tags, 10) } : {}),
-              updatedAt: Date.now(),
-            }
-          : c
-      );
+    const updated = chats.map((c) =>
+      c.id === chatId ? { ...c, messages: fullMessages, updatedAt: Date.now() } : c
+    );
+    saveLocalChats(updated);
+    return;
+  }
+
+  const safeId = sanitizeFirestoreId(chatId, 'chat');
+  const summary = computeChatSummaryFields(fullMessages);
+  const mirror = loadUserChatsMirror(uid);
+  saveUserChatsMirror(
+    uid,
+    mirror.map((c) =>
+      c.id === safeId
+        ? { ...c, messages: fullMessages, ...summary, messagesLoaded: true, updatedAt: Date.now() }
+        : c
+    )
+  );
+
+  const chatPath = `users/${uid}/chats/${safeId}`;
+  const ops: Array<(batch: WriteBatch) => void> = [];
+
+  for (const msg of newMessages) {
+    const safeMsgId = sanitizeFirestoreId(msg.id, 'msg');
+    const msgPath = `users/${uid}/chats/${safeId}/messages/${safeMsgId}`;
+    const payload = sanitizeSingleMessageForFirestore(uid, safeId, msg, safeMsgId);
+    ops.push((batch) => {
+      batch.set(doc(db!, msgPath), payload);
+    });
+  }
+
+  ops.push((batch) => {
+    batch.update(doc(db!, chatPath), {
+      messageCount: summary.messageCount,
+      bookmarkCount: summary.bookmarkCount,
+      lastMessagePreview: summary.lastMessagePreview,
+      messages: deleteField(),
+      updatedAt: serverTimestamp(),
+    });
+  });
+
+  try {
+    await commitBatchChunks(ops, OperationType.UPDATE, chatPath);
+  } catch (err) {
+    if (isNotFoundError(err)) {
+      await createChatWithMessages(uid, {
+        id: safeId,
+        userId: uid,
+        title: fallbackChat?.title || 'New Chat',
+        messages: fullMessages,
+        pinned: fallbackChat?.pinned,
+        tags: fallbackChat?.tags,
+        createdAt: fallbackChat?.createdAt || Date.now(),
+        updatedAt: Date.now(),
+      });
+      return;
+    }
+    throw err;
+  }
+}
+
+export async function replaceMessagesTailBatch(
+  uid: string | null,
+  chatId: string,
+  deletedMessageIds: string[],
+  writtenMessages: ChatMessage[],
+  fullMessages: ChatMessage[]
+): Promise<void> {
+  if (!uid || !db) {
+    const chats = loadLocalChats();
+    const updated = chats.map((c) =>
+      c.id === chatId ? { ...c, messages: fullMessages, updatedAt: Date.now() } : c
+    );
+    saveLocalChats(updated);
+    return;
+  }
+
+  const safeId = sanitizeFirestoreId(chatId, 'chat');
+  const summary = computeChatSummaryFields(fullMessages);
+  const mirror = loadUserChatsMirror(uid);
+  saveUserChatsMirror(
+    uid,
+    mirror.map((c) =>
+      c.id === safeId
+        ? { ...c, messages: fullMessages, ...summary, messagesLoaded: true, updatedAt: Date.now() }
+        : c
+    )
+  );
+
+  const chatPath = `users/${uid}/chats/${safeId}`;
+  const ops: Array<(batch: WriteBatch) => void> = [];
+
+  for (const delId of deletedMessageIds) {
+    const safeDelId = sanitizeFirestoreId(delId, 'msg');
+    ops.push((batch) => {
+      batch.delete(doc(db!, `users/${uid}/chats/${safeId}/messages/${safeDelId}`));
+    });
+  }
+
+  for (const msg of writtenMessages) {
+    const safeMsgId = sanitizeFirestoreId(msg.id, 'msg');
+    const payload = sanitizeSingleMessageForFirestore(uid, safeId, msg, safeMsgId);
+    ops.push((batch) => {
+      batch.set(doc(db!, `users/${uid}/chats/${safeId}/messages/${safeMsgId}`), payload);
+    });
+  }
+
+  ops.push((batch) => {
+    batch.update(doc(db!, chatPath), {
+      messageCount: summary.messageCount,
+      bookmarkCount: summary.bookmarkCount,
+      lastMessagePreview: summary.lastMessagePreview,
+      messages: deleteField(),
+      updatedAt: serverTimestamp(),
+    });
+  });
+
+  await commitBatchChunks(ops, OperationType.UPDATE, chatPath);
+}
+
+export async function updateChatMetadata(
+  uid: string | null,
+  chatId: string,
+  updates: { title?: string; pinned?: boolean; tags?: TagItem[] }
+): Promise<void> {
+  if (!uid || !db) {
+    const chats = loadLocalChats();
+    const updated = chats.map((c) =>
+      c.id === chatId
+        ? {
+            ...c,
+            ...(updates.title !== undefined ? { title: updates.title.slice(0, 200) } : {}),
+            ...(updates.pinned !== undefined ? { pinned: Boolean(updates.pinned) } : {}),
+            ...(updates.tags !== undefined ? { tags: sanitizeTags(updates.tags, 10) } : {}),
+            updatedAt: Date.now(),
+          }
+        : c
+    );
     saveLocalChats(updated);
     return;
   }
 
   const safeId = sanitizeFirestoreId(chatId, 'chat');
   const mirror = loadUserChatsMirror(uid);
-  const updatedMirror = mirror.map((c) =>
-    c.id === safeId
-      ? {
-          ...c,
-          ...(updates.title !== undefined ? { title: updates.title.slice(0, 200) } : {}),
-          ...(updates.messages !== undefined ? { messages: updates.messages } : {}),
-          ...(updates.pinned !== undefined ? { pinned: Boolean(updates.pinned) } : {}),
-          ...(updates.tags !== undefined ? { tags: sanitizeTags(updates.tags, 10) } : {}),
-          updatedAt: Date.now(),
-        }
-      : c
+  saveUserChatsMirror(
+    uid,
+    mirror.map((c) =>
+      c.id === safeId
+        ? {
+            ...c,
+            ...(updates.title !== undefined ? { title: updates.title.slice(0, 200) } : {}),
+            ...(updates.pinned !== undefined ? { pinned: Boolean(updates.pinned) } : {}),
+            ...(updates.tags !== undefined ? { tags: sanitizeTags(updates.tags, 10) } : {}),
+            updatedAt: Date.now(),
+          }
+        : c
+    )
   );
-  saveUserChatsMirror(uid, updatedMirror);
 
   const path = `users/${uid}/chats/${safeId}`;
   const payload: Record<string, unknown> = {
@@ -389,9 +865,6 @@ export async function updateChatRecord(
   };
   if (updates.title !== undefined) {
     payload.title = (updates.title.trim() || 'Untitled Chat').slice(0, 200);
-  }
-  if (updates.messages !== undefined) {
-    payload.messages = sanitizeMessagesForFirestore(updates.messages);
   }
   if (updates.pinned !== undefined) {
     payload.pinned = Boolean(updates.pinned);
@@ -403,30 +876,142 @@ export async function updateChatRecord(
   try {
     await updateDoc(doc(db, path), payload);
   } catch (err) {
-    const code = (err as { code?: string })?.code || '';
-    const msg = err instanceof Error ? err.message : '';
-    if (code === 'not-found' || msg.includes('No document to update')) {
-      const mirrorDoc = updatedMirror.find((c) => c.id === safeId);
-      const fallbackTags = sanitizeTags(updates.tags ?? mirrorDoc?.tags, 10);
-      try {
-        await setDoc(doc(db, path), {
-          id: safeId,
-          userId: uid,
-          title: (updates.title?.trim() || mirrorDoc?.title?.trim() || 'New Chat').slice(0, 200),
-          messages: sanitizeMessagesForFirestore(updates.messages ?? mirrorDoc?.messages ?? []),
-          ...(typeof (updates.pinned ?? mirrorDoc?.pinned) === 'boolean'
-            ? { pinned: Boolean(updates.pinned ?? mirrorDoc?.pinned) }
-            : {}),
-          ...(fallbackTags.length > 0 ? { tags: fallbackTags } : {}),
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-        return;
-      } catch (createErr) {
-        handleFirestoreError(createErr, OperationType.WRITE, path);
-      }
-    }
     handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateMessageBookmarkBatch(
+  uid: string | null,
+  chatId: string,
+  messageId: string,
+  bookmarked: boolean,
+  nextBookmarkCount: number,
+  updatedMessagesForLocal: ChatMessage[]
+): Promise<void> {
+  if (!uid || !db) {
+    const updated = loadLocalChats().map((c) =>
+      c.id === chatId
+        ? { ...c, messages: updatedMessagesForLocal, bookmarkCount: nextBookmarkCount, updatedAt: Date.now() }
+        : c
+    );
+    saveLocalChats(updated);
+    return;
+  }
+
+  const safeChatId = sanitizeFirestoreId(chatId, 'chat');
+  const safeMsgId = sanitizeFirestoreId(messageId, 'msg');
+  const mirror = loadUserChatsMirror(uid);
+  saveUserChatsMirror(
+    uid,
+    mirror.map((c) =>
+      c.id === safeChatId
+        ? {
+            ...c,
+            messages: updatedMessagesForLocal,
+            bookmarkCount: Math.max(0, nextBookmarkCount),
+            updatedAt: Date.now(),
+          }
+        : c
+    )
+  );
+
+  const msgPath = `users/${uid}/chats/${safeChatId}/messages/${safeMsgId}`;
+  const chatPath = `users/${uid}/chats/${safeChatId}`;
+
+  try {
+    const batch = writeBatch(db);
+    batch.update(doc(db, msgPath), {
+      bookmarked: Boolean(bookmarked),
+      updatedAt: serverTimestamp(),
+    });
+    batch.update(doc(db, chatPath), {
+      bookmarkCount: Math.max(0, nextBookmarkCount),
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+  } catch (err) {
+    if (isNotFoundError(err)) {
+      // Legacy chat whose messages weren't migrated to subcollection yet: migrate now cleanly
+      await appendChatMessagesBatch(uid, safeChatId, updatedMessagesForLocal, updatedMessagesForLocal);
+      return;
+    }
+    handleFirestoreError(err, OperationType.UPDATE, msgPath);
+  }
+}
+
+export async function updateMessageTagsRecord(
+  uid: string | null,
+  chatId: string,
+  messageId: string,
+  nextTags: TagItem[],
+  updatedMessagesForLocal: ChatMessage[]
+): Promise<void> {
+  const cleanTags = sanitizeTags(nextTags, 10);
+  if (!uid || !db) {
+    const updated = loadLocalChats().map((c) =>
+      c.id === chatId ? { ...c, messages: updatedMessagesForLocal, updatedAt: Date.now() } : c
+    );
+    saveLocalChats(updated);
+    return;
+  }
+
+  const safeChatId = sanitizeFirestoreId(chatId, 'chat');
+  const safeMsgId = sanitizeFirestoreId(messageId, 'msg');
+  const mirror = loadUserChatsMirror(uid);
+  saveUserChatsMirror(
+    uid,
+    mirror.map((c) =>
+      c.id === safeChatId
+        ? { ...c, messages: updatedMessagesForLocal, updatedAt: Date.now() }
+        : c
+    )
+  );
+
+  const msgPath = `users/${uid}/chats/${safeChatId}/messages/${safeMsgId}`;
+  try {
+    await updateDoc(doc(db, msgPath), {
+      tags: cleanTags,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    if (isNotFoundError(err)) {
+      await appendChatMessagesBatch(uid, safeChatId, updatedMessagesForLocal, updatedMessagesForLocal);
+      return;
+    }
+    handleFirestoreError(err, OperationType.UPDATE, msgPath);
+  }
+}
+
+export async function updateMessageFollowUpsRecord(
+  uid: string | null,
+  chatId: string,
+  messageId: string,
+  followUps: string[],
+  updatedMessagesForLocal: ChatMessage[]
+): Promise<void> {
+  const cleanFollowUps = followUps
+    .filter((f) => typeof f === 'string' && f.trim().length > 0)
+    .slice(0, 3)
+    .map((f) => f.trim().slice(0, 160));
+
+  if (!uid || !db) {
+    const updated = loadLocalChats().map((c) =>
+      c.id === chatId ? { ...c, messages: updatedMessagesForLocal } : c
+    );
+    saveLocalChats(updated);
+    return;
+  }
+
+  const safeChatId = sanitizeFirestoreId(chatId, 'chat');
+  const safeMsgId = sanitizeFirestoreId(messageId, 'msg');
+  const msgPath = `users/${uid}/chats/${safeChatId}/messages/${safeMsgId}`;
+  try {
+    await updateDoc(doc(db, msgPath), {
+      followUps: cleanFollowUps,
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Silent failure for background follow-up refinement
   }
 }
 
@@ -440,47 +1025,250 @@ export async function deleteChatRecord(
     return;
   }
 
+  const safeChatId = sanitizeFirestoreId(chatId, 'chat');
   saveUserChatsMirror(
     uid,
-    loadUserChatsMirror(uid).filter((c) => c.id !== chatId)
+    loadUserChatsMirror(uid).filter((c) => c.id !== safeChatId)
   );
 
-  const path = `users/${uid}/chats/${chatId}`;
+  const chatPath = `users/${uid}/chats/${safeChatId}`;
+  const messagesPath = `${chatPath}/messages`;
   try {
-    await deleteDoc(doc(db, path));
+    const ops: Array<(batch: WriteBatch) => void> = [];
+    const msgSnap = await getDocs(
+      query(collection(db, messagesPath), where('userId', '==', uid), limit(500))
+    );
+    for (const d of msgSnap.docs) {
+      ops.push((batch) => batch.delete(d.ref));
+    }
+    ops.push((batch) => batch.delete(doc(db!, chatPath)));
+    await commitBatchChunks(ops, OperationType.DELETE, chatPath);
   } catch (err) {
-    handleFirestoreError(err, OperationType.DELETE, path);
+    handleFirestoreError(err, OperationType.DELETE, chatPath);
+  }
+}
+
+// ---------- Bookmarks Collection-Group Paginated Query ----------
+export async function fetchBookmarkedMessagesPage(
+  uid: string,
+  cursor: PageCursor = null,
+  pageSize = BOOKMARKS_PAGE_SIZE
+): Promise<PagedBookmarksResult> {
+  if (!uid || !db) {
+    return { items: [], hasMore: false, cursor: null };
+  }
+
+  const constraints: QueryConstraint[] = [
+    where('userId', '==', uid),
+    where('bookmarked', '==', true),
+    orderBy('createdAt', 'desc'),
+    orderBy(documentId(), 'desc'),
+  ];
+  if (cursor) {
+    constraints.push(startAfter(cursor));
+  }
+  constraints.push(limit(pageSize));
+
+  try {
+    const snap = await getDocs(query(collectionGroup(db, 'messages'), ...constraints));
+    const items: RemoteBookmarkItem[] = snap.docs
+      .map((d) => {
+        const message = mapDocToMessage(d, uid);
+        const chatId = message.chatId || d.ref.parent.parent?.id || '';
+        return { chatId, message };
+      })
+      .filter((entry) => Boolean(entry.chatId));
+
+    const nextCursor = snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null;
+    return {
+      items,
+      hasMore: snap.docs.length === pageSize,
+      cursor: nextCursor,
+    };
+  } catch (err) {
+    if (isMissingIndexError(err)) {
+      return { items: [], hasMore: false, cursor: null };
+    }
+    handleFirestoreError(err, OperationType.LIST, 'collectionGroup/messages');
   }
 }
 
 /**
- * Merges any guest localStorage chats into the signed-in user's Firestore workspace once
- * so chats started prior to login or during offline fallback are preserved across restarts.
+ * Merges guest localStorage chats into the signed-in user's Firestore workspace using batched writes.
  */
 export async function migrateGuestChatsToUser(uid: string): Promise<number> {
   if (!uid || !db) return 0;
-  const localChats = loadLocalChats().filter((c) => Array.isArray(c.messages) && c.messages.length > 0);
+  const localChats = loadLocalChats().filter(
+    (c) => Array.isArray(c.messages) && c.messages.length > 0
+  );
   if (localChats.length === 0) return 0;
 
   try {
-    const q = query(collection(db, `users/${uid}/chats`), where('userId', '==', uid), limit(100));
+    const q = query(
+      collection(db, `users/${uid}/chats`),
+      where('userId', '==', uid),
+      limit(CHATS_PAGE_SIZE)
+    );
     const snap = await getDocs(q);
     const existingIds = new Set(snap.docs.map((d) => d.id));
-    const toUpload = localChats.filter((c) => !existingIds.has(sanitizeFirestoreId(c.id, 'chat')));
+    const toUpload = localChats
+      .filter((c) => !existingIds.has(sanitizeFirestoreId(c.id, 'chat')))
+      .slice(0, 20);
     if (toUpload.length === 0) {
       saveLocalChats([]);
       return 0;
     }
 
-    let uploaded = 0;
-    for (const chat of toUpload.slice(0, 25)) {
-      await createChatRecord(uid, chat);
-      uploaded += 1;
+    const ops: Array<(batch: WriteBatch) => void> = [];
+    const baseTs = Date.now();
+
+    for (const chat of toUpload) {
+      const safeChatId = sanitizeFirestoreId(chat.id, 'chat');
+      const summary = computeChatSummaryFields(chat.messages);
+      const cleanTags = sanitizeTags(chat.tags, 10);
+      ops.push((batch) => {
+        batch.set(doc(db!, `users/${uid}/chats/${safeChatId}`), {
+          id: safeChatId,
+          userId: uid,
+          title: (chat.title?.trim() || 'New Chat').slice(0, 200),
+          messageCount: summary.messageCount,
+          bookmarkCount: summary.bookmarkCount,
+          lastMessagePreview: summary.lastMessagePreview,
+          ...(typeof chat.pinned === 'boolean' ? { pinned: chat.pinned } : {}),
+          ...(cleanTags.length > 0 ? { tags: cleanTags } : {}),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      });
+
+      chat.messages.slice(-150).forEach((msg, idx) => {
+        const safeMsgId = createIndexedBatchId('msg', baseTs, idx);
+        const payload = sanitizeSingleMessageForFirestore(uid, safeChatId, msg, safeMsgId);
+        ops.push((batch) => {
+          batch.set(doc(db!, `users/${uid}/chats/${safeChatId}/messages/${safeMsgId}`), payload);
+        });
+      });
     }
+
+    await commitBatchChunks(ops, OperationType.WRITE, `users/${uid}/chats`);
     saveLocalChats([]);
-    return uploaded;
+    return toUpload.length;
   } catch {
     return 0;
+  }
+}
+
+// ---------- Memories (Paginated) ----------
+export function subscribeMemoriesPage(
+  uid: string | null,
+  onPage: (result: PagedMemoriesResult) => void,
+  pageSize = MEMORIES_PAGE_SIZE
+): () => void {
+  if (!uid || !db) {
+    onPage({ memories: loadLocalMemories(), hasMore: false, cursor: null });
+    return () => {};
+  }
+
+  const path = `users/${uid}/memories`;
+  let activeUnsub: (() => void) | null = null;
+  let cancelled = false;
+
+  const startSubscription = (useOrderedQuery: boolean) => {
+    const constraints: QueryConstraint[] = [where('userId', '==', uid)];
+    if (useOrderedQuery) {
+      constraints.push(orderBy('updatedAt', 'desc'), orderBy(documentId(), 'desc'));
+    }
+    constraints.push(limit(pageSize));
+    const q = query(collection(db!, path), ...constraints);
+
+    activeUnsub = onSnapshot(
+      q,
+      (snapshot) => {
+        if (cancelled) return;
+        const items: MemoryItem[] = snapshot.docs
+          .map((d) => {
+            const data = d.data();
+            return {
+              id: data.id || d.id,
+              userId: data.userId || uid,
+              content: data.content || '',
+              category: (data.category || 'fact') as MemoryCategory,
+              source: (data.source || 'auto') as 'auto' | 'manual',
+              createdAt: toMillis(data.createdAt),
+              updatedAt: toMillis(data.updatedAt),
+            };
+          })
+          .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+
+        const lastDoc = snapshot.docs.length > 0 ? snapshot.docs[snapshot.docs.length - 1] : null;
+        onPage({
+          memories: items,
+          hasMore: useOrderedQuery && snapshot.docs.length === pageSize,
+          cursor: lastDoc,
+        });
+      },
+      (err) => {
+        if (cancelled) return;
+        if (useOrderedQuery && isMissingIndexError(err)) {
+          activeUnsub?.();
+          startSubscription(false);
+          return;
+        }
+        handleFirestoreError(err, OperationType.LIST, path);
+      }
+    );
+  };
+
+  startSubscription(true);
+  return () => {
+    cancelled = true;
+    activeUnsub?.();
+  };
+}
+
+export async function loadMoreMemories(
+  uid: string,
+  cursor: PageCursor,
+  pageSize = MEMORIES_PAGE_SIZE
+): Promise<PagedMemoriesResult> {
+  if (!uid || !db || !cursor) {
+    return { memories: [], hasMore: false, cursor: null };
+  }
+
+  const path = `users/${uid}/memories`;
+  try {
+    const q = query(
+      collection(db, path),
+      where('userId', '==', uid),
+      orderBy('updatedAt', 'desc'),
+      orderBy(documentId(), 'desc'),
+      startAfter(cursor),
+      limit(pageSize)
+    );
+    const snap = await getDocs(q);
+    const memories: MemoryItem[] = snap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: data.id || d.id,
+        userId: data.userId || uid,
+        content: data.content || '',
+        category: (data.category || 'fact') as MemoryCategory,
+        source: (data.source || 'auto') as 'auto' | 'manual',
+        createdAt: toMillis(data.createdAt),
+        updatedAt: toMillis(data.updatedAt),
+      };
+    });
+    const lastDoc = snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null;
+    return {
+      memories,
+      hasMore: snap.docs.length === pageSize,
+      cursor: lastDoc,
+    };
+  } catch (err) {
+    if (isMissingIndexError(err)) {
+      return { memories: [], hasMore: false, cursor: null };
+    }
+    handleFirestoreError(err, OperationType.LIST, path);
   }
 }
 
@@ -580,7 +1368,7 @@ export async function deleteMemoryRecord(
   }
 }
 
-// ---------- Prompt Templates Storage ----------
+// ---------- Prompt Templates Storage (On-Demand Paginated Reads) ----------
 const STARTER_TEMPLATES: Omit<PromptTemplate, 'createdAt' | 'updatedAt'>[] = [
   {
     id: 'tpl_code_review',
@@ -643,42 +1431,63 @@ export function saveLocalTemplates(templates: PromptTemplate[]): void {
   }
 }
 
-export function subscribeTemplates(
+function mapDocToTemplate(
+  d: QueryDocumentSnapshot<DocumentData>,
+  uid: string
+): PromptTemplate {
+  const data = d.data();
+  return {
+    id: data.id || d.id,
+    userId: data.userId || uid,
+    title: data.title || 'Untitled Template',
+    content: data.content || '',
+    category: (data.category || 'general') as TemplateCategory,
+    tags: sanitizeTags(data.tags, 10),
+    createdAt: toMillis(data.createdAt),
+    updatedAt: toMillis(data.updatedAt),
+  };
+}
+
+export async function loadTemplatesPage(
   uid: string | null,
-  onData: (templates: PromptTemplate[]) => void
-): () => void {
+  cursor: PageCursor = null,
+  pageSize = TEMPLATES_PAGE_SIZE
+): Promise<PagedTemplatesResult> {
   if (!uid || !db) {
-    onData(loadLocalTemplates());
-    return () => {};
+    return { templates: loadLocalTemplates(), hasMore: false, cursor: null };
   }
 
   const path = `users/${uid}/templates`;
-  const q = query(collection(db, path), where('userId', '==', uid), limit(100));
-
-  return onSnapshot(
-    q,
-    (snapshot) => {
-      const items: PromptTemplate[] = snapshot.docs
-        .map((d) => {
-          const data = d.data();
-          return {
-            id: data.id || d.id,
-            userId: data.userId || uid,
-            title: data.title || 'Untitled Template',
-            content: data.content || '',
-            category: (data.category || 'general') as TemplateCategory,
-            tags: sanitizeTags(data.tags, 10),
-            createdAt: toMillis(data.createdAt),
-            updatedAt: toMillis(data.updatedAt),
-          };
-        })
-        .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
-      onData(items);
-    },
-    (err) => {
-      handleFirestoreError(err, OperationType.LIST, path);
+  try {
+    const constraints: QueryConstraint[] = [
+      where('userId', '==', uid),
+      orderBy('updatedAt', 'desc'),
+      orderBy(documentId(), 'desc'),
+    ];
+    if (cursor) {
+      constraints.push(startAfter(cursor));
     }
-  );
+    constraints.push(limit(pageSize));
+    const snap = await getDocs(query(collection(db, path), ...constraints));
+    const templates = snap.docs.map((d) => mapDocToTemplate(d, uid));
+    const lastDoc = snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null;
+    return {
+      templates,
+      hasMore: snap.docs.length === pageSize,
+      cursor: lastDoc,
+    };
+  } catch (err) {
+    if (isMissingIndexError(err) && !cursor) {
+      const snap = await getDocs(
+        query(collection(db, path), where('userId', '==', uid), limit(pageSize))
+      );
+      const templates = snap.docs
+        .map((d) => mapDocToTemplate(d, uid))
+        .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+      return { templates, hasMore: false, cursor: null };
+    }
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
 }
 
 export async function addTemplateRecord(
@@ -863,25 +1672,28 @@ export async function saveCustomInstructionsRecord(
   const path = `users/${uid}/settings/custom_instructions`;
   const ref = doc(db, path);
   try {
-    const snap = await getDoc(ref);
-    if (!snap.exists()) {
-      await setDoc(ref, {
-        id: 'custom_instructions',
-        userId: uid,
-        content: cleanContent,
-        enabled,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      await updateDoc(ref, {
-        content: cleanContent,
-        enabled,
-        updatedAt: serverTimestamp(),
-      });
-    }
+    await updateDoc(ref, {
+      content: cleanContent,
+      enabled,
+      updatedAt: serverTimestamp(),
+    });
     return localSaved;
   } catch (err) {
+    if (isNotFoundError(err)) {
+      try {
+        await setDoc(ref, {
+          id: 'custom_instructions',
+          userId: uid,
+          content: cleanContent,
+          enabled,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        return localSaved;
+      } catch (createErr) {
+        handleFirestoreError(createErr, OperationType.CREATE, path);
+      }
+    }
     handleFirestoreError(err, OperationType.WRITE, path);
     return localSaved;
   }
@@ -918,31 +1730,108 @@ export async function importBackupData(
   const existingTplIds = new Set(existing.templates.map((t) => t.id));
   const newTemplates = incoming.templates.filter((t) => !existingTplIds.has(t.id));
 
-  for (const chat of newChats) {
-    const cleanChat: ChatThread = {
-      ...chat,
-      id: createId('chat'),
-      userId: uid || LOCAL_USER_ID,
+  if (!uid || !db) {
+    for (const chat of newChats) {
+      await createChatWithMessages(null, {
+        ...chat,
+        id: createId('chat'),
+        userId: LOCAL_USER_ID,
+      });
+    }
+    for (const mem of newMemories) {
+      await addMemoryRecord(null, {
+        content: mem.content,
+        category: mem.category,
+        source: mem.source,
+      });
+    }
+    for (const tpl of newTemplates) {
+      await addTemplateRecord(null, {
+        title: tpl.title,
+        content: tpl.content,
+        category: tpl.category,
+        ...(tpl.tags?.length ? { tags: tpl.tags } : {}),
+      });
+    }
+    if (incoming.customInstructions && incoming.customInstructions.content) {
+      await saveCustomInstructionsRecord(null, incoming.customInstructions);
+    }
+    return {
+      importedChats: newChats.length,
+      importedMemories: newMemories.length,
+      importedTemplates: newTemplates.length,
     };
-    await createChatRecord(uid, cleanChat);
   }
 
-  for (const mem of newMemories) {
-    await addMemoryRecord(uid, {
-      content: mem.content,
-      category: mem.category,
-      source: mem.source,
-    });
-  }
+  const ops: Array<(batch: WriteBatch) => void> = [];
+  const baseTs = Date.now();
 
-  for (const tpl of newTemplates) {
-    await addTemplateRecord(uid, {
-      title: tpl.title,
-      content: tpl.content,
-      category: tpl.category,
-      ...(tpl.tags?.length ? { tags: tpl.tags } : {}),
+  newChats.forEach((chat, chatIdx) => {
+    const safeChatId = createIndexedBatchId('chat', baseTs, chatIdx);
+    const msgs = Array.isArray(chat.messages) ? chat.messages.slice(-150) : [];
+    const summary = computeChatSummaryFields(msgs);
+    const cleanTags = sanitizeTags(chat.tags, 10);
+
+    ops.push((batch) => {
+      batch.set(doc(db!, `users/${uid}/chats/${safeChatId}`), {
+        id: safeChatId,
+        userId: uid,
+        title: (chat.title?.trim() || 'New Chat').slice(0, 200),
+        messageCount: summary.messageCount,
+        bookmarkCount: summary.bookmarkCount,
+        lastMessagePreview: summary.lastMessagePreview,
+        ...(typeof chat.pinned === 'boolean' ? { pinned: chat.pinned } : {}),
+        ...(cleanTags.length > 0 ? { tags: cleanTags } : {}),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
     });
-  }
+
+    msgs.forEach((msg, msgIdx) => {
+      const safeMsgId = createIndexedBatchId('msg', baseTs, msgIdx);
+      const payload = sanitizeSingleMessageForFirestore(uid, safeChatId, msg, safeMsgId);
+      ops.push((batch) => {
+        batch.set(doc(db!, `users/${uid}/chats/${safeChatId}/messages/${safeMsgId}`), payload);
+      });
+    });
+  });
+
+  newMemories.forEach((mem, idx) => {
+    const id = createIndexedBatchId('mem', baseTs, idx);
+    const cleanContent = mem.content.trim().slice(0, 500);
+    ops.push((batch) => {
+      batch.set(doc(db!, `users/${uid}/memories/${id}`), {
+        id,
+        userId: uid,
+        content: cleanContent,
+        category: mem.category,
+        source: mem.source,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    });
+  });
+
+  newTemplates.forEach((tpl, idx) => {
+    const id = createIndexedBatchId('tpl', baseTs, idx);
+    const cleanTitle = tpl.title.trim().slice(0, 120);
+    const cleanContent = tpl.content.trim().slice(0, 4000);
+    const cleanTags = sanitizeTags(tpl.tags, 10);
+    ops.push((batch) => {
+      batch.set(doc(db!, `users/${uid}/templates/${id}`), {
+        id,
+        userId: uid,
+        title: cleanTitle,
+        content: cleanContent,
+        category: tpl.category,
+        ...(cleanTags.length > 0 ? { tags: cleanTags } : {}),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    });
+  });
+
+  await commitBatchChunks(ops, OperationType.WRITE, `users/${uid}/import`);
 
   if (incoming.customInstructions && incoming.customInstructions.content) {
     await saveCustomInstructionsRecord(uid, incoming.customInstructions);

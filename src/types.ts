@@ -56,9 +56,12 @@ export interface CompareResult {
 
 export interface ChatMessage {
   id: string;
+  chatId?: string;
+  userId?: string;
   role: 'user' | 'assistant';
   content: string;
   createdAt: number;
+  updatedAt?: number;
   attachments?: Attachment[];
   modelId?: string;
   modelLabel?: string;
@@ -84,6 +87,10 @@ export interface ChatThread {
   userId: string;
   title: string;
   messages: ChatMessage[];
+  messageCount?: number;
+  bookmarkCount?: number;
+  lastMessagePreview?: string;
+  messagesLoaded?: boolean;
   pinned?: boolean;
   tags?: TagItem[];
   createdAt: number;

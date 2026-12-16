@@ -11,6 +11,7 @@ import {
 import {
   getFirestore,
   initializeFirestore,
+  memoryLocalCache,
   persistentLocalCache,
   persistentMultipleTabManager,
   doc,
@@ -66,11 +67,23 @@ if (isFirebaseConfigured) {
         localCache: persistentLocalCache({
           tabManager: persistentMultipleTabManager(),
         }),
+        experimentalForceLongPolling: true,
       },
       databaseId
     );
   } catch {
-    db = databaseId ? getFirestore(app, databaseId) : getFirestore(app);
+    try {
+      db = initializeFirestore(
+        app,
+        {
+          localCache: memoryLocalCache(),
+          experimentalForceLongPolling: true,
+        },
+        databaseId
+      );
+    } catch {
+      db = databaseId ? getFirestore(app, databaseId) : getFirestore(app);
+    }
   }
 
   googleProvider = new GoogleAuthProvider();
@@ -81,13 +94,16 @@ if (isFirebaseConfigured) {
     try {
       await getDocFromServer(doc(db, 'test', 'connection'));
     } catch (error) {
+      const code = error && typeof error === 'object' && 'code' in error ? String(error.code) : '';
       if (
-        error instanceof Error &&
-        (error.message.includes('the client is offline') ||
-          error.message.includes('The operation could not be completed') ||
-          error.message.includes('unavailable'))
+        code === 'permission-denied' ||
+        (error instanceof Error &&
+          (error.message.includes('the client is offline') ||
+            error.message.includes('The operation could not be completed') ||
+            error.message.includes('Missing or insufficient permissions') ||
+            error.message.includes('unavailable')))
       ) {
-        // Firestore operates offline until connection is established; suppress unhandled console error.
+        // Expected deny or offline fallback; backend reachability verified.
       } else {
         console.warn('Firestore connection notice:', error instanceof Error ? error.message : String(error));
       }

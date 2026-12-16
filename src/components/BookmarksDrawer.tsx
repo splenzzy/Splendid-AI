@@ -17,6 +17,7 @@ import {
   removeTagFromList,
   sanitizeTags,
   TAG_COLOR_LIST,
+  type BookmarkedMessageEntry,
 } from '../utils/tags';
 import { TagBadge } from './TagBadge';
 import { TagPickerPopover } from './TagPickerPopover';
@@ -25,6 +26,10 @@ interface BookmarksDrawerProps {
   isOpen: boolean;
   onClose: () => void;
   chats: ChatThread[];
+  remoteBookmarks?: BookmarkedMessageEntry[];
+  hasMoreBookmarks?: boolean;
+  loadingBookmarks?: boolean;
+  onLoadMoreBookmarks?: () => void;
   onJumpToMessage: (chatId: string, messageId: string) => void;
   onToggleMessageBookmark: (chatId: string, messageId: string) => void;
   onUpdateMessageTags: (chatId: string, messageId: string, tags: TagItem[]) => void;
@@ -34,6 +39,10 @@ export function BookmarksDrawer({
   isOpen,
   onClose,
   chats,
+  remoteBookmarks = [],
+  hasMoreBookmarks = false,
+  loadingBookmarks = false,
+  onLoadMoreBookmarks,
   onJumpToMessage,
   onToggleMessageBookmark,
   onUpdateMessageTags,
@@ -44,7 +53,19 @@ export function BookmarksDrawer({
   const [openPickerKey, setOpenPickerKey] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
-  const bookmarks = useMemo(() => extractBookmarkedMessages(chats), [chats]);
+  const bookmarks = useMemo(() => {
+    const localEntries = extractBookmarkedMessages(chats);
+    const byKey = new Map<string, BookmarkedMessageEntry>();
+    for (const entry of remoteBookmarks) {
+      byKey.set(`${entry.chatId}:${entry.message.id}`, entry);
+    }
+    for (const entry of localEntries) {
+      byKey.set(`${entry.chatId}:${entry.message.id}`, entry);
+    }
+    return Array.from(byKey.values()).sort(
+      (a, b) => (b.message.createdAt || 0) - (a.message.createdAt || 0)
+    );
+  }, [chats, remoteBookmarks]);
 
   const availableTags = useMemo(() => {
     const all: TagItem[] = [];
@@ -353,6 +374,16 @@ export function BookmarksDrawer({
                 </article>
               );
             })
+          )}
+          {hasMoreBookmarks && onLoadMoreBookmarks && (
+            <button
+              type="button"
+              disabled={loadingBookmarks}
+              onClick={onLoadMoreBookmarks}
+              className="w-full py-2 px-3 rounded-full liquid-glass-pill text-xs font-medium text-slate-300 hover:text-white disabled:opacity-50"
+            >
+              {loadingBookmarks ? 'Loading bookmarks...' : 'Load more bookmarks'}
+            </button>
           )}
         </div>
       </aside>

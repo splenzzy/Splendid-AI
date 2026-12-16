@@ -30,24 +30,36 @@ import {
 import {
   addMemoryRecord,
   addTemplateRecord,
-  createChatRecord,
+  appendChatMessagesBatch,
+  computeChatSummaryFields,
+  createChatWithMessages,
   createId,
   deleteChatRecord,
   deleteMemoryRecord,
   deleteTemplateRecord,
+  fetchBookmarkedMessagesPage,
   importBackupData,
   loadInitialCachedChats,
+  loadMoreChats,
+  loadMoreMemories,
+  loadOlderChatMessages,
+  loadTemplatesPage,
   LOCAL_USER_ID,
   migrateGuestChatsToUser,
+  replaceMessagesTailBatch,
   saveCustomInstructionsRecord,
   saveLastSignedInUid,
-  subscribeChats,
+  subscribeChatMessages,
+  subscribeChatsPage,
   subscribeCustomInstructions,
-  subscribeMemories,
-  subscribeTemplates,
-  updateChatRecord,
+  subscribeMemoriesPage,
+  updateChatMetadata,
   updateMemoryRecord,
+  updateMessageBookmarkBatch,
+  updateMessageFollowUpsRecord,
+  updateMessageTagsRecord,
   updateTemplateRecord,
+  type PageCursor,
 } from './services/storageService';
 import type {
   Attachment,
@@ -65,7 +77,11 @@ import type {
   TemplateCategory,
 } from './types';
 import type { CodeArtifact } from './utils/artifacts';
-import { extractBookmarkedMessages, sanitizeTags } from './utils/tags';
+import {
+  extractBookmarkedMessages,
+  sanitizeTags,
+  type BookmarkedMessageEntry,
+} from './utils/tags';
 import {
   getAccentCssVars,
   loadSavedGlassAccent,
@@ -243,6 +259,27 @@ export default function App() {
   const [memoryToast, setMemoryToast] = useState<string | null>(null);
   const [showJumpToLatest, setShowJumpToLatest] = useState(false);
 
+  const [chatsCursor, setChatsCursor] = useState<PageCursor>(null);
+  const [hasMoreChats, setHasMoreChats] = useState(false);
+  const [loadingMoreChats, setLoadingMoreChats] = useState(false);
+
+  const [messagesCursor, setMessagesCursor] = useState<PageCursor>(null);
+  const [hasMoreMessages, setHasMoreMessages] = useState(false);
+  const [loadingOlderMessages, setLoadingOlderMessages] = useState(false);
+
+  const [memoriesCursor, setMemoriesCursor] = useState<PageCursor>(null);
+  const [hasMoreMemories, setHasMoreMemories] = useState(false);
+  const [loadingMoreMemories, setLoadingMoreMemories] = useState(false);
+
+  const [templatesCursor, setTemplatesCursor] = useState<PageCursor>(null);
+  const [hasMoreTemplates, setHasMoreTemplates] = useState(false);
+  const [loadingMoreTemplates, setLoadingMoreTemplates] = useState(false);
+
+  const [remoteBookmarks, setRemoteBookmarks] = useState<BookmarkedMessageEntry[]>([]);
+  const [bookmarksCursor, setBookmarksCursor] = useState<PageCursor>(null);
+  const [hasMoreBookmarks, setHasMoreBookmarks] = useState(false);
+  const [loadingBookmarks, setLoadingBookmarks] = useState(false);
+
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const scrollContainerRef = useRef<HTMLElement>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
@@ -340,7 +377,7 @@ export default function App() {
     return () => unsub();
   }, []);
 
-  // Subscribe to Chats, Memories & Templates (Firestore when signed in, localStorage fallback otherwise)
+  // Subscribe to Paginated Chats, Memories, Settings + On-Demand Paginated Templates
   useEffect(() => {
     if (!authReady) return;
     const uid = user?.uid || null;
@@ -351,31 +388,146 @@ export default function App() {
       migratedUidRef.current = null;
     }
 
-    const unsubChats = subscribeChats(
+    setRemoteBookmarks([]);
+    setBookmarksCursor(null);
+    setHasMoreBookmarks(false);
+
+    const unsubChats = subscribeChatsPage(
       uid,
-      (nextChats) => {
-        setChats(nextChats);
+      (page) => {
+        setChats((prev) => {
+          const prevMap = new Map(prev.map((c) => [c.id, c]));
+          const mergedHead = page.chats.map((incoming) => {
+            const existing = prevMap.get(incoming.id);
+            if (!existing) return incoming;
+            const keepMessages =
+              incoming.messages.length > 0 ? incoming.messages : existing.messages || [];
+            return {
+              ...incoming,
+              messages: keepMessages,
+              messagesLoaded: incoming.messagesLoaded || existing.messagesLoaded,
+            };
+          });
+          const headIds = new Set(mergedHead.map((c) => c.id));
+          const extraLoaded = prev.filter((c) => !headIds.has(c.id) && c.userId === (uid || LOCAL_USER_ID));
+          return [...mergedHead, ...extraLoaded].sort((a, b) => {
+            if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
+            return (b.updatedAt || 0) - (a.updatedAt || 0);
+          });
+        });
+        setChatsCursor(page.cursor);
+        setHasMoreChats(page.hasMore);
       },
       () => {
         setAuthMessage((prev) => prev || 'Cloud sync paused. Showing locally cached chats.');
       }
     );
-    const unsubMemories = subscribeMemories(uid, (nextMemories) => {
-      setMemories(nextMemories);
+
+    const unsubMemories = subscribeMemoriesPage(uid, (page) => {
+      setMemories((prev) => {
+        const headIds = new Set(page.memories.map((m) => m.id));
+        const extra = prev.filter((m) => !headIds.has(m.id) && m.userId === (uid || LOCAL_USER_ID));
+        return [...page.memories, ...extra].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+      });
+      setMemoriesCursor(page.cursor);
+      setHasMoreMemories(page.hasMore);
     });
-    const unsubTemplates = subscribeTemplates(uid, (nextTemplates) => {
-      setTemplates(nextTemplates);
-    });
+
+    let activeTemplatesFetch = true;
+    void loadTemplatesPage(uid)
+      .then((page) => {
+        if (!activeTemplatesFetch) return;
+        setTemplates(page.templates);
+        setTemplatesCursor(page.cursor);
+        setHasMoreTemplates(page.hasMore);
+      })
+      .catch(() => {});
+
     const unsubCustomInstructions = subscribeCustomInstructions(uid, (nextSettings) => {
       setCustomInstructions(nextSettings);
     });
+
     return () => {
+      activeTemplatesFetch = false;
       unsubChats();
       unsubMemories();
-      unsubTemplates();
       unsubCustomInstructions();
     };
   }, [authReady, user?.uid]);
+
+  // Subscribe ONLY to the active chat's messages subcollection (bounded & paginated)
+  useEffect(() => {
+    if (!authReady || !user?.uid || !activeChatId) {
+      setMessagesCursor(null);
+      setHasMoreMessages(false);
+      return;
+    }
+
+    const uid = user.uid;
+    setMessagesCursor(null);
+    setHasMoreMessages(false);
+
+    const unsubMessages = subscribeChatMessages(uid, activeChatId, (page) => {
+      setChats((prev) =>
+        prev.map((c) => {
+          if (c.id !== activeChatId) return c;
+          // Preserve legacy embedded messages if this un-migrated chat has no subcollection docs yet
+          if (page.messages.length === 0 && c.messages.length > 0 && (c.messageCount || 0) > 0) {
+            return { ...c, messagesLoaded: true };
+          }
+          const pageIds = new Set(page.messages.map((m) => m.id));
+          const olderLoaded = (c.messages || []).filter(
+            (m) =>
+              !pageIds.has(m.id) &&
+              page.messages.length > 0 &&
+              (m.createdAt || 0) <= (page.messages[0].createdAt || 0)
+          );
+          const merged = [...olderLoaded, ...page.messages];
+          return {
+            ...c,
+            messages: merged,
+            messagesLoaded: true,
+          };
+        })
+      );
+      setMessagesCursor(page.cursor);
+      setHasMoreMessages(page.hasMore);
+    });
+
+    return () => {
+      unsubMessages();
+    };
+  }, [authReady, user?.uid, activeChatId]);
+
+  // Fetch paginated bookmarks on-demand via collectionGroup only when BookmarksDrawer opens
+  useEffect(() => {
+    if (!bookmarksDrawerOpen || !authReady || !user?.uid) return;
+    let cancelled = false;
+    setLoadingBookmarks(true);
+    void fetchBookmarkedMessagesPage(user.uid)
+      .then((page) => {
+        if (cancelled) return;
+        const chatTitleMap = new Map(chats.map((c) => [c.id, c.title || 'Saved Chat']));
+        setRemoteBookmarks(
+          page.items.map((item) => ({
+            chatId: item.chatId,
+            chatTitle: chatTitleMap.get(item.chatId) || 'Saved Chat',
+            message: item.message,
+            effectiveTags: sanitizeTags(item.message.tags),
+          }))
+        );
+        setBookmarksCursor(page.cursor);
+        setHasMoreBookmarks(page.hasMore);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setLoadingBookmarks(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bookmarksDrawerOpen, authReady, user?.uid]);
 
   const fetchHealth = useCallback(async () => {
     setHealthLoading(true);
@@ -402,9 +554,114 @@ export default function App() {
   );
 
   const bookmarkCount = useMemo(
-    () => extractBookmarkedMessages(chats).length,
+    () =>
+      chats.reduce(
+        (sum, c) =>
+          sum +
+          (typeof c.bookmarkCount === 'number'
+            ? c.bookmarkCount
+            : (c.messages || []).filter((m) => m.bookmarked).length),
+        0
+      ) || extractBookmarkedMessages(chats).length,
     [chats]
   );
+
+  const handleLoadMoreChats = useCallback(async () => {
+    if (!user?.uid || !chatsCursor || loadingMoreChats) return;
+    setLoadingMoreChats(true);
+    try {
+      const page = await loadMoreChats(user.uid, chatsCursor);
+      setChats((prev) => {
+        const existingIds = new Set(prev.map((c) => c.id));
+        const additions = page.chats.filter((c) => !existingIds.has(c.id));
+        return [...prev, ...additions].sort((a, b) => {
+          if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
+          return (b.updatedAt || 0) - (a.updatedAt || 0);
+        });
+      });
+      setChatsCursor(page.cursor);
+      setHasMoreChats(page.hasMore);
+    } finally {
+      setLoadingMoreChats(false);
+    }
+  }, [user?.uid, chatsCursor, loadingMoreChats]);
+
+  const handleLoadOlderMessages = useCallback(async () => {
+    if (!user?.uid || !activeChatId || !messagesCursor || loadingOlderMessages) return;
+    setLoadingOlderMessages(true);
+    try {
+      const page = await loadOlderChatMessages(user.uid, activeChatId, messagesCursor);
+      setChats((prev) =>
+        prev.map((c) => {
+          if (c.id !== activeChatId) return c;
+          const existingIds = new Set(c.messages.map((m) => m.id));
+          const older = page.messages.filter((m) => !existingIds.has(m.id));
+          return { ...c, messages: [...older, ...c.messages], messagesLoaded: true };
+        })
+      );
+      setMessagesCursor(page.cursor);
+      setHasMoreMessages(page.hasMore);
+    } finally {
+      setLoadingOlderMessages(false);
+    }
+  }, [user?.uid, activeChatId, messagesCursor, loadingOlderMessages]);
+
+  const handleLoadMoreMemories = useCallback(async () => {
+    if (!user?.uid || !memoriesCursor || loadingMoreMemories) return;
+    setLoadingMoreMemories(true);
+    try {
+      const page = await loadMoreMemories(user.uid, memoriesCursor);
+      setMemories((prev) => {
+        const existingIds = new Set(prev.map((m) => m.id));
+        return [...prev, ...page.memories.filter((m) => !existingIds.has(m.id))];
+      });
+      setMemoriesCursor(page.cursor);
+      setHasMoreMemories(page.hasMore);
+    } finally {
+      setLoadingMoreMemories(false);
+    }
+  }, [user?.uid, memoriesCursor, loadingMoreMemories]);
+
+  const handleLoadMoreTemplates = useCallback(async () => {
+    if (!user?.uid || !templatesCursor || loadingMoreTemplates) return;
+    setLoadingMoreTemplates(true);
+    try {
+      const page = await loadTemplatesPage(user.uid, templatesCursor);
+      setTemplates((prev) => {
+        const existingIds = new Set(prev.map((t) => t.id));
+        return [...prev, ...page.templates.filter((t) => !existingIds.has(t.id))];
+      });
+      setTemplatesCursor(page.cursor);
+      setHasMoreTemplates(page.hasMore);
+    } finally {
+      setLoadingMoreTemplates(false);
+    }
+  }, [user?.uid, templatesCursor, loadingMoreTemplates]);
+
+  const handleLoadMoreBookmarks = useCallback(async () => {
+    if (!user?.uid || !bookmarksCursor || loadingBookmarks) return;
+    setLoadingBookmarks(true);
+    try {
+      const page = await fetchBookmarkedMessagesPage(user.uid, bookmarksCursor);
+      const chatTitleMap = new Map(chats.map((c) => [c.id, c.title || 'Saved Chat']));
+      setRemoteBookmarks((prev) => {
+        const existingKeys = new Set(prev.map((b) => `${b.chatId}:${b.message.id}`));
+        const nextItems = page.items
+          .filter((item) => !existingKeys.has(`${item.chatId}:${item.message.id}`))
+          .map((item) => ({
+            chatId: item.chatId,
+            chatTitle: chatTitleMap.get(item.chatId) || 'Saved Chat',
+            message: item.message,
+            effectiveTags: sanitizeTags(item.message.tags),
+          }));
+        return [...prev, ...nextItems];
+      });
+      setBookmarksCursor(page.cursor);
+      setHasMoreBookmarks(page.hasMore);
+    } finally {
+      setLoadingBookmarks(false);
+    }
+  }, [user?.uid, bookmarksCursor, loadingBookmarks, chats]);
 
   useEffect(() => {
     const targetMsgId = pendingScrollMessageIdRef.current;
@@ -495,12 +752,13 @@ export default function App() {
     setChats((prev) =>
       prev.map((c) => (c.id === chatId ? { ...c, title } : c))
     );
-    await updateChatRecord(uid, chatId, { title });
+    await updateChatMetadata(uid, chatId, { title });
   };
 
   const handleDeleteChat = async (chatId: string) => {
     const uid = user?.uid || null;
     setChats((prev) => prev.filter((c) => c.id !== chatId));
+    setRemoteBookmarks((prev) => prev.filter((b) => b.chatId !== chatId));
     if (activeChatId === chatId) setActiveChatId(null);
     await deleteChatRecord(uid, chatId);
   };
@@ -514,11 +772,11 @@ export default function App() {
       prev
         .map((c) => (c.id === chatId ? { ...c, pinned: nextPinned } : c))
         .sort((a, b) => {
-          if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+          if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
           return (b.updatedAt || 0) - (a.updatedAt || 0);
         })
     );
-    await updateChatRecord(uid, chatId, { pinned: nextPinned });
+    await updateChatMetadata(uid, chatId, { pinned: nextPinned });
   };
 
   const handleUpdateChatTags = async (chatId: string, nextTags: TagItem[]) => {
@@ -527,20 +785,49 @@ export default function App() {
     setChats((prev) =>
       prev.map((c) => (c.id === chatId ? { ...c, tags: cleanTags } : c))
     );
-    await updateChatRecord(uid, chatId, { tags: cleanTags });
+    await updateChatMetadata(uid, chatId, { tags: cleanTags });
   };
 
   const handleToggleMessageBookmark = async (chatId: string, messageId: string) => {
     const uid = user?.uid || null;
     const targetChat = chats.find((c) => c.id === chatId);
-    if (!targetChat) return;
-    const nextMessages = targetChat.messages.map((m) =>
-      m.id === messageId ? { ...m, bookmarked: !m.bookmarked } : m
+    const existingMsg =
+      targetChat?.messages.find((m) => m.id === messageId) ||
+      remoteBookmarks.find((b) => b.chatId === chatId && b.message.id === messageId)?.message;
+    if (!existingMsg) return;
+
+    const nextBookmarked = !existingMsg.bookmarked;
+    const baseCount =
+      typeof targetChat?.bookmarkCount === 'number'
+        ? targetChat.bookmarkCount
+        : (targetChat?.messages || []).filter((m) => m.bookmarked).length;
+    const nextBookmarkCount = Math.max(0, baseCount + (nextBookmarked ? 1 : -1));
+
+    const nextMessages = (targetChat?.messages || []).map((m) =>
+      m.id === messageId ? { ...m, bookmarked: nextBookmarked } : m
     );
+
     setChats((prev) =>
-      prev.map((c) => (c.id === chatId ? { ...c, messages: nextMessages } : c))
+      prev.map((c) =>
+        c.id === chatId
+          ? { ...c, messages: nextMessages, bookmarkCount: nextBookmarkCount }
+          : c
+      )
     );
-    await updateChatRecord(uid, chatId, { messages: nextMessages });
+    if (!nextBookmarked) {
+      setRemoteBookmarks((prev) =>
+        prev.filter((b) => !(b.chatId === chatId && b.message.id === messageId))
+      );
+    }
+
+    await updateMessageBookmarkBatch(
+      uid,
+      chatId,
+      messageId,
+      nextBookmarked,
+      nextBookmarkCount,
+      nextMessages
+    );
   };
 
   const handleUpdateMessageTags = async (
@@ -550,9 +837,8 @@ export default function App() {
   ) => {
     const uid = user?.uid || null;
     const targetChat = chats.find((c) => c.id === chatId);
-    if (!targetChat) return;
     const cleanTags = sanitizeTags(nextTags);
-    const nextMessages = targetChat.messages.map((m) =>
+    const nextMessages = (targetChat?.messages || []).map((m) =>
       m.id === messageId
         ? { ...m, tags: cleanTags.length > 0 ? cleanTags : undefined }
         : m
@@ -560,7 +846,18 @@ export default function App() {
     setChats((prev) =>
       prev.map((c) => (c.id === chatId ? { ...c, messages: nextMessages } : c))
     );
-    await updateChatRecord(uid, chatId, { messages: nextMessages });
+    setRemoteBookmarks((prev) =>
+      prev.map((b) =>
+        b.chatId === chatId && b.message.id === messageId
+          ? {
+              ...b,
+              message: { ...b.message, tags: cleanTags },
+              effectiveTags: cleanTags,
+            }
+          : b
+      )
+    );
+    await updateMessageTagsRecord(uid, chatId, messageId, cleanTags, nextMessages);
   };
 
   const handleJumpToMessage = (chatId: string, messageId: string) => {
@@ -696,7 +993,13 @@ export default function App() {
           })
         );
         if (updatedMessagesForDb) {
-          await updateChatRecord(uid, chatId, { messages: updatedMessagesForDb });
+          await updateMessageFollowUpsRecord(
+            uid,
+            chatId,
+            assistantMsgId,
+            nextFollowUps,
+            updatedMessagesForDb
+          );
         }
       } catch {
         // Ignore background follow-up refinement failure
@@ -771,12 +1074,15 @@ export default function App() {
             createdAt: Date.now(),
           };
           const withImage = [...baseMessages, imgMsg];
+          const summary = computeChatSummaryFields(withImage);
           setChats((prev) =>
             prev.map((c) =>
-              c.id === targetChatId ? { ...c, messages: withImage, updatedAt: Date.now() } : c
+              c.id === targetChatId
+                ? { ...c, messages: withImage, ...summary, updatedAt: Date.now() }
+                : c
             )
           );
-          void updateChatRecord(uid, targetChatId, { messages: withImage }).catch(() => {});
+          void appendChatMessagesBatch(uid, targetChatId, [imgMsg], withImage).catch(() => {});
         } else {
           const errMsg: ChatMessage = {
             id: createId('msg'),
@@ -789,12 +1095,15 @@ export default function App() {
               'Image generation failed. Please wait a moment and click Regenerate.',
           };
           const withErr = [...baseMessages, errMsg];
+          const summary = computeChatSummaryFields(withErr);
           setChats((prev) =>
             prev.map((c) =>
-              c.id === targetChatId ? { ...c, messages: withErr, updatedAt: Date.now() } : c
+              c.id === targetChatId
+                ? { ...c, messages: withErr, ...summary, updatedAt: Date.now() }
+                : c
             )
           );
-          void updateChatRecord(uid, targetChatId, { messages: withErr }).catch(() => {});
+          void appendChatMessagesBatch(uid, targetChatId, [errMsg], withErr).catch(() => {});
         }
       } catch (err) {
         const wasTimeout = abortReasonRef.current === 'timeout';
@@ -820,12 +1129,15 @@ export default function App() {
                 : 'Unable to generate image.',
             };
         const withErr = [...baseMessages, errMsg];
+        const summary = computeChatSummaryFields(withErr);
         setChats((prev) =>
           prev.map((c) =>
-            c.id === targetChatId ? { ...c, messages: withErr, updatedAt: Date.now() } : c
+            c.id === targetChatId
+              ? { ...c, messages: withErr, ...summary, updatedAt: Date.now() }
+              : c
           )
         );
-        void updateChatRecord(uid, targetChatId, { messages: withErr }).catch(() => {});
+        void appendChatMessagesBatch(uid, targetChatId, [errMsg], withErr).catch(() => {});
       } finally {
         window.clearTimeout(timeoutId);
         abortReasonRef.current = null;
@@ -916,19 +1228,23 @@ export default function App() {
           };
 
       const updated = [...baseMessages, assistantMsg];
+      const summary = computeChatSummaryFields(updated);
       setChats((prev) =>
         prev
           .map((c) =>
             c.id === targetChatId
-              ? { ...c, messages: updated, updatedAt: Date.now() }
+              ? { ...c, messages: updated, ...summary, updatedAt: Date.now() }
               : c
           )
-          .sort((a, b) => b.updatedAt - a.updatedAt)
+          .sort((a, b) => {
+            if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
+            return (b.updatedAt || 0) - (a.updatedAt || 0);
+          })
       );
       if (res.ok && assistantMsg.content && !assistantMsg.compareResults?.length) {
         setStreamingMessageId(assistantMsg.id);
       }
-      await updateChatRecord(uid, targetChatId, { messages: updated });
+      await appendChatMessagesBatch(uid, targetChatId, [assistantMsg], updated);
 
       if (res.ok && assistantMsg.content) {
         runBackgroundFollowUps(
@@ -962,12 +1278,15 @@ export default function App() {
                 MODEL_CATALOG.find((m) => m.id === selectedModel)?.label || 'SPLENDID AI',
             };
         const updated = [...baseMessages, abortMsg];
+        const summary = computeChatSummaryFields(updated);
         setChats((prev) =>
           prev.map((c) =>
-            c.id === targetChatId ? { ...c, messages: updated, updatedAt: Date.now() } : c
+            c.id === targetChatId
+              ? { ...c, messages: updated, ...summary, updatedAt: Date.now() }
+              : c
           )
         );
-        await updateChatRecord(uid, targetChatId, { messages: updated });
+        await appendChatMessagesBatch(uid, targetChatId, [abortMsg], updated);
       } else {
         const rawErrMsg = err instanceof Error ? err.message : 'Unable to reach /api/chat.';
         const friendlyNetErr = /failed to fetch|networkerror|load failed/i.test(rawErrMsg)
@@ -982,12 +1301,15 @@ export default function App() {
           error: friendlyNetErr,
         };
         const updated = [...baseMessages, errorMsg];
+        const summary = computeChatSummaryFields(updated);
         setChats((prev) =>
           prev.map((c) =>
-            c.id === targetChatId ? { ...c, messages: updated, updatedAt: Date.now() } : c
+            c.id === targetChatId
+              ? { ...c, messages: updated, ...summary, updatedAt: Date.now() }
+              : c
           )
         );
-        await updateChatRecord(uid, targetChatId, { messages: updated });
+        await appendChatMessagesBatch(uid, targetChatId, [errorMsg], updated);
       }
     } finally {
       window.clearTimeout(timeoutId);
@@ -1033,6 +1355,7 @@ export default function App() {
     const isFirstMessage = !activeChat || activeChat.messages.length === 0;
     const initialTitle = deriveChatTitle(prompt || attachments[0]?.name || 'New Chat');
     const nextMessages = [...(activeChat?.messages || []), userMsg];
+    const summary = computeChatSummaryFields(nextMessages);
 
     if (!targetChatId) {
       targetChatId = createId('chat');
@@ -1041,23 +1364,28 @@ export default function App() {
         userId: uid || LOCAL_USER_ID,
         title: initialTitle,
         messages: nextMessages,
+        ...summary,
+        messagesLoaded: true,
         createdAt: Date.now(),
         updatedAt: Date.now(),
       };
       setChats((prev) => [newChat, ...prev]);
       setActiveChatId(targetChatId);
-      void createChatRecord(uid, newChat).catch(() => {});
+      void createChatWithMessages(uid, newChat).catch(() => {});
     } else {
       setChats((prev) =>
         prev
           .map((c) =>
             c.id === targetChatId
-              ? { ...c, messages: nextMessages, updatedAt: Date.now() }
+              ? { ...c, messages: nextMessages, ...summary, updatedAt: Date.now() }
               : c
           )
-          .sort((a, b) => b.updatedAt - a.updatedAt)
+          .sort((a, b) => {
+            if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
+            return (b.updatedAt || 0) - (a.updatedAt || 0);
+          })
       );
-      void updateChatRecord(uid, targetChatId, { messages: nextMessages }).catch(() => {});
+      void appendChatMessagesBatch(uid, targetChatId, [userMsg], nextMessages, activeChat || undefined).catch(() => {});
     }
 
     if (intent.type !== 'image') {
@@ -1138,14 +1466,24 @@ export default function App() {
       content: trimmed,
     };
     const baseMessages = [...activeChat.messages.slice(0, userIdx), editedUserMsg];
+    const deletedIds = activeChat.messages.slice(userIdx + 1).map((m) => m.id);
+    const summary = computeChatSummaryFields(baseMessages);
 
     setStreamingMessageId(null);
     setChats((prev) =>
       prev.map((c) =>
-        c.id === activeChat.id ? { ...c, messages: baseMessages, updatedAt: Date.now() } : c
+        c.id === activeChat.id
+          ? { ...c, messages: baseMessages, ...summary, updatedAt: Date.now() }
+          : c
       )
     );
-    void updateChatRecord(uid, activeChat.id, { messages: baseMessages }).catch(() => {});
+    void replaceMessagesTailBatch(
+      uid,
+      activeChat.id,
+      deletedIds,
+      [editedUserMsg],
+      baseMessages
+    ).catch(() => {});
 
     await dispatchAssistantResponse({
       uid,
@@ -1172,15 +1510,21 @@ export default function App() {
 
     const uid = user?.uid || null;
     const baseMessages = activeChat.messages.slice(0, userIdx + 1);
+    const deletedIds = activeChat.messages.slice(userIdx + 1).map((m) => m.id);
     const lastUserMsg = activeChat.messages[userIdx];
+    const summary = computeChatSummaryFields(baseMessages);
 
     setStreamingMessageId(null);
     setChats((prev) =>
       prev.map((c) =>
-        c.id === activeChat.id ? { ...c, messages: baseMessages, updatedAt: Date.now() } : c
+        c.id === activeChat.id
+          ? { ...c, messages: baseMessages, ...summary, updatedAt: Date.now() }
+          : c
       )
     );
-    void updateChatRecord(uid, activeChat.id, { messages: baseMessages }).catch(() => {});
+    void replaceMessagesTailBatch(uid, activeChat.id, deletedIds, [], baseMessages).catch(
+      () => {}
+    );
 
     await dispatchAssistantResponse({
       uid,
@@ -1230,9 +1574,7 @@ export default function App() {
   }) => {
     const uid = user?.uid || null;
     const saved = await addTemplateRecord(uid, data);
-    if (!uid) {
-      setTemplates((prev) => [saved, ...prev]);
-    }
+    setTemplates((prev) => [saved, ...prev]);
   };
 
   const handleUpdateTemplate = async (
@@ -1240,19 +1582,15 @@ export default function App() {
     data: { title: string; content: string; category: TemplateCategory; tags?: TagItem[] }
   ) => {
     const uid = user?.uid || null;
-    if (!uid) {
-      setTemplates((prev) =>
-        prev.map((t) => (t.id === id ? { ...t, ...data, updatedAt: Date.now() } : t))
-      );
-    }
+    setTemplates((prev) =>
+      prev.map((t) => (t.id === id ? { ...t, ...data, updatedAt: Date.now() } : t))
+    );
     await updateTemplateRecord(uid, id, data);
   };
 
   const handleDeleteTemplate = async (id: string) => {
     const uid = user?.uid || null;
-    if (!uid) {
-      setTemplates((prev) => prev.filter((t) => t.id !== id));
-    }
+    setTemplates((prev) => prev.filter((t) => t.id !== id));
     await deleteTemplateRecord(uid, id);
   };
 
@@ -1305,11 +1643,17 @@ export default function App() {
 
   const refreshLocalCollections = (uid: string | null) => {
     if (!uid) {
-      subscribeChats(null, setChats);
-      subscribeMemories(null, setMemories);
-      subscribeTemplates(null, setTemplates);
+      subscribeChatsPage(null, (page) => setChats(page.chats));
+      subscribeMemoriesPage(null, (page) => setMemories(page.memories));
       subscribeCustomInstructions(null, setCustomInstructions);
     }
+    void loadTemplatesPage(uid)
+      .then((page) => {
+        setTemplates(page.templates);
+        setTemplatesCursor(page.cursor);
+        setHasMoreTemplates(page.hasMore);
+      })
+      .catch(() => {});
   };
 
   const handleImportBackupFile = async (rawJson: string) => {
@@ -1360,7 +1704,13 @@ export default function App() {
         onDeleteChat={handleDeleteChat}
         onTogglePinChat={handleTogglePinChat}
         onUpdateChatTags={handleUpdateChatTags}
+        hasMoreChats={hasMoreChats}
+        loadingMoreChats={loadingMoreChats}
+        onLoadMoreChats={handleLoadMoreChats}
         templates={templates}
+        hasMoreTemplates={hasMoreTemplates}
+        loadingMoreTemplates={loadingMoreTemplates}
+        onLoadMoreTemplates={handleLoadMoreTemplates}
         onAddTemplate={handleAddTemplate}
         onUpdateTemplate={handleUpdateTemplate}
         onDeleteTemplate={handleDeleteTemplate}
@@ -1437,7 +1787,15 @@ export default function App() {
               <span>↓ Jump to latest</span>
             </button>
           )}
-          {!activeChat || activeChat.messages.length === 0 ? (
+          {activeChat &&
+          activeChat.messages.length === 0 &&
+          (activeChat.messageCount || 0) > 0 &&
+          !activeChat.messagesLoaded ? (
+            <div className="max-w-3xl mx-auto py-12 space-y-4 animate-pulse">
+              <div className="h-10 w-2/3 ml-auto rounded-2xl bg-white/[0.06]" />
+              <div className="h-28 w-full rounded-2xl bg-white/[0.04]" />
+            </div>
+          ) : !activeChat || activeChat.messages.length === 0 ? (
             <div className="min-h-full max-w-2xl mx-auto flex flex-col justify-center items-center text-center py-6 space-y-8">
               <div className="space-y-4 flex flex-col items-center">
                 <AppLogo
@@ -1489,6 +1847,18 @@ export default function App() {
                 hasCompareMessages ? 'max-w-6xl' : 'max-w-3xl'
               } mx-auto space-y-7 pb-4`}
             >
+              {hasMoreMessages && (
+                <div className="flex justify-center">
+                  <button
+                    type="button"
+                    disabled={loadingOlderMessages}
+                    onClick={handleLoadOlderMessages}
+                    className="px-4 py-1.5 rounded-full liquid-glass-pill text-xs font-medium text-zinc-300 hover:text-white disabled:opacity-50"
+                  >
+                    {loadingOlderMessages ? 'Loading earlier messages...' : 'Load earlier messages'}
+                  </button>
+                </div>
+              )}
               {activeChat.messages.map((msg, idx) => (
                 <MessageBubble
                   key={msg.id}
@@ -1544,6 +1914,10 @@ export default function App() {
         isOpen={bookmarksDrawerOpen}
         onClose={() => setBookmarksDrawerOpen(false)}
         chats={chats}
+        remoteBookmarks={remoteBookmarks}
+        hasMoreBookmarks={hasMoreBookmarks}
+        loadingBookmarks={loadingBookmarks}
+        onLoadMoreBookmarks={handleLoadMoreBookmarks}
         onJumpToMessage={handleJumpToMessage}
         onToggleMessageBookmark={handleToggleMessageBookmark}
         onUpdateMessageTags={handleUpdateMessageTags}
@@ -1553,6 +1927,9 @@ export default function App() {
         isOpen={memoryDrawerOpen}
         onClose={() => setMemoryDrawerOpen(false)}
         memories={memories}
+        hasMoreMemories={hasMoreMemories}
+        loadingMoreMemories={loadingMoreMemories}
+        onLoadMoreMemories={handleLoadMoreMemories}
         onAddMemory={handleAddMemory}
         onUpdateMemory={handleUpdateMemory}
         onDeleteMemory={handleDeleteMemory}

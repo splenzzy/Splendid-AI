@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowRight,
   Bookmark,
@@ -652,7 +653,7 @@ export const MessageBubble = React.memo(function MessageBubble({
           </div>
         ) : (
           /* Borderless Standard / Council Synthesized Response */
-          <div className="py-0.5 text-zinc-100 leading-[1.65]">
+          <div className="py-0.5 text-zinc-100 leading-[1.65] min-w-0">
             <MarkdownRenderer content={visibleContent} />
             {activelyStreaming && (
               <span
@@ -934,123 +935,132 @@ export const MessageBubble = React.memo(function MessageBubble({
           )}
 
         {/* Distraction-Free Full-Screen Reading Mode Overlay */}
-        {isReadingMode && (
-          <div className="fixed inset-0 z-50 bg-zinc-950/98 backdrop-blur-3xl flex flex-col p-4 sm:p-10 overflow-hidden animate-fadeIn">
-            <div className="flex items-center justify-between pb-4 border-b border-white/15 shrink-0 max-w-4xl mx-auto w-full">
-              <div className="flex items-center gap-3">
-                <AppLogo size="sm" rounded="full" />
-                <div>
-                  <h2 className="text-sm font-semibold text-white">
-                    {message.modelLabel || 'Splendid AI'} • Distraction-Free Reading Mode
-                  </h2>
-                  <p className="text-[11px] text-zinc-400 font-mono">
-                    {fullText.split(/\s+/).length} words • {fullText.length} characters
-                  </p>
+        {isReadingMode &&
+          typeof document !== 'undefined' &&
+          createPortal(
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label="Distraction-Free Reading Mode"
+              className="fixed inset-0 z-[100] bg-zinc-950/98 backdrop-blur-3xl flex flex-col p-3 sm:p-10 overflow-hidden"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2.5 pb-3.5 sm:pb-4 border-b border-white/15 shrink-0 max-w-4xl mx-auto w-full">
+                <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
+                  <AppLogo size="sm" rounded="full" />
+                  <div className="min-w-0">
+                    <h2 className="text-xs sm:text-sm font-semibold text-white truncate">
+                      {message.modelLabel || 'Splendid AI'} • Reading Mode
+                    </h2>
+                    <p className="text-[11px] text-zinc-400 font-mono truncate">
+                      {fullText.trim() ? fullText.trim().split(/\s+/).length : 0} words • {fullText.length} chars
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <div className="flex items-center gap-0.5 bg-white/[0.06] p-0.5 sm:p-1 rounded-full border border-white/10">
+                    <button
+                      type="button"
+                      onClick={() => setReadingFontSize('normal')}
+                      className={`px-2 sm:px-2.5 py-1 text-[11px] sm:text-xs rounded-full transition-colors ${
+                        readingFontSize === 'normal' ? 'bg-white/20 text-white font-medium' : 'text-zinc-400 hover:text-white'
+                      }`}
+                    >
+                      S
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setReadingFontSize('large')}
+                      className={`px-2 sm:px-2.5 py-1 text-[11px] sm:text-xs rounded-full transition-colors ${
+                        readingFontSize === 'large' ? 'bg-white/20 text-white font-medium' : 'text-zinc-400 hover:text-white'
+                      }`}
+                    >
+                      L
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setReadingFontSize('xlarge')}
+                      className={`px-2 sm:px-2.5 py-1 text-[11px] sm:text-xs rounded-full transition-colors ${
+                        readingFontSize === 'xlarge' ? 'bg-white/20 text-white font-medium' : 'text-zinc-400 hover:text-white'
+                      }`}
+                    >
+                      XL
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleCopyMessage}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white liquid-drop-btn rounded-full"
+                  >
+                    {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                    <span>{copied ? 'Copied' : 'Copy'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIsReadingMode(false)}
+                    aria-label="Exit reading mode"
+                    className="inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 text-xs font-medium text-zinc-200 hover:text-white liquid-glass-pill rounded-full"
+                  >
+                    <Minimize2 className="w-3.5 h-3.5 sm:w-4 sm:h-4" style={{ color: 'var(--glass-accent)' }} />
+                    <span className="sm:hidden">Exit</span>
+                    <span className="hidden sm:inline">Exit (Esc)</span>
+                  </button>
                 </div>
               </div>
-              <div className="flex items-center gap-2">
-                <div className="hidden sm:flex items-center gap-1 bg-white/[0.06] p-1 rounded-full border border-white/10">
-                  <button
-                    type="button"
-                    onClick={() => setReadingFontSize('normal')}
-                    className={`px-2.5 py-1 text-xs rounded-full transition-colors ${
-                      readingFontSize === 'normal' ? 'bg-white/20 text-white font-medium' : 'text-zinc-400 hover:text-white'
-                    }`}
-                  >
-                    Normal
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setReadingFontSize('large')}
-                    className={`px-2.5 py-1 text-xs rounded-full transition-colors ${
-                      readingFontSize === 'large' ? 'bg-white/20 text-white font-medium' : 'text-zinc-400 hover:text-white'
-                    }`}
-                  >
-                    Large
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setReadingFontSize('xlarge')}
-                    className={`px-2.5 py-1 text-xs rounded-full transition-colors ${
-                      readingFontSize === 'xlarge' ? 'bg-white/20 text-white font-medium' : 'text-zinc-400 hover:text-white'
-                    }`}
-                  >
-                    X-Large
-                  </button>
-                </div>
-                <button
-                  type="button"
-                  onClick={handleCopyMessage}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white liquid-drop-btn rounded-full"
+
+              <div className="flex-1 min-h-0 overflow-y-auto my-4 sm:my-6 px-1 sm:px-6 max-w-3xl mx-auto w-full">
+                <div
+                  className={`prose prose-invert max-w-none ${
+                    readingFontSize === 'xlarge'
+                      ? 'text-xl leading-[1.85]'
+                      : readingFontSize === 'large'
+                      ? 'text-lg leading-[1.8]'
+                      : 'text-base leading-[1.75]'
+                  } text-zinc-100 break-words`}
                 >
-                  {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                  <span>{copied ? 'Copied' : 'Copy'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setIsReadingMode(false)}
-                  aria-label="Exit reading mode"
-                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-zinc-200 hover:text-white liquid-glass-pill rounded-full"
-                >
-                  <Minimize2 className="w-4 h-4" style={{ color: 'var(--glass-accent)' }} />
-                  <span>Exit (Esc)</span>
-                </button>
-              </div>
-            </div>
-
-            <div className="flex-1 overflow-y-auto my-6 px-2 sm:px-6 max-w-3xl mx-auto w-full">
-              <div
-                className={`prose prose-invert ${
-                  readingFontSize === 'xlarge'
-                    ? 'text-xl leading-[1.85]'
-                    : readingFontSize === 'large'
-                    ? 'text-lg leading-[1.8]'
-                    : 'text-base leading-[1.75]'
-                } text-zinc-100 break-words`}
-              >
-                <MarkdownRenderer content={fullText} />
-              </div>
-
-              {detectedArtifact && onOpenArtifact && (
-                <div className="mt-8 pt-6 border-t border-white/10">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsReadingMode(false);
-                      onOpenArtifact(detectedArtifact);
-                    }}
-                    className="w-full rounded-2xl liquid-glass-pill px-5 py-4 flex items-center justify-between gap-4 text-left hover:bg-white/[0.08] transition-colors"
-                  >
-                    <div className="flex items-center gap-3">
-                      <div
-                        className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border border-white/20"
-                        style={{ backgroundColor: 'var(--glass-accent-tint)' }}
-                      >
-                        <Code2 className="w-5 h-5" style={{ color: 'var(--glass-accent)' }} />
-                      </div>
-                      <div>
-                        <p className="text-sm font-semibold text-white">
-                          {detectedArtifact.title}
-                        </p>
-                        <p className="text-xs text-zinc-400">
-                          {detectedArtifact.kind === 'html' ? 'Interactive HTML Artifact' : 'React UI Artifact'} • Click to Open Live Preview
-                        </p>
-                      </div>
-                    </div>
-                    <span className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full liquid-drop-btn text-xs font-medium text-white shrink-0">
-                      <Eye className="w-4 h-4" />
-                      <span>Open Preview</span>
-                    </span>
-                  </button>
+                  <MarkdownRenderer content={fullText} />
                 </div>
-              )}
-            </div>
 
-            <div className="text-center text-xs text-zinc-500 font-mono shrink-0 pt-2 border-t border-white/10">
-              Distraction-Free Reading Mode • Press Esc to exit
-            </div>
-          </div>
-        )}
+                {detectedArtifact && onOpenArtifact && (
+                  <div className="mt-8 pt-6 border-t border-white/10">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsReadingMode(false);
+                        onOpenArtifact(detectedArtifact);
+                      }}
+                      className="w-full rounded-2xl liquid-glass-pill px-4 sm:px-5 py-4 flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 sm:gap-4 text-left hover:bg-white/[0.08] transition-colors"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div
+                          className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border border-white/20"
+                          style={{ backgroundColor: 'var(--glass-accent-tint)' }}
+                        >
+                          <Code2 className="w-5 h-5" style={{ color: 'var(--glass-accent)' }} />
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-sm font-semibold text-white truncate">
+                            {detectedArtifact.title}
+                          </p>
+                          <p className="text-xs text-zinc-400">
+                            {detectedArtifact.kind === 'html' ? 'Interactive HTML Artifact' : 'React UI Artifact'} • Click to Open Live Preview
+                          </p>
+                        </div>
+                      </div>
+                      <span className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full liquid-drop-btn text-xs font-medium text-white shrink-0">
+                        <Eye className="w-4 h-4" />
+                        <span>Open Preview</span>
+                      </span>
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div className="text-center text-[11px] sm:text-xs text-zinc-500 font-mono shrink-0 pt-2 border-t border-white/10">
+                Distraction-Free Reading Mode • Press Esc to exit
+              </div>
+            </div>,
+            document.body
+          )}
       </div>
     </motion.div>
   );
