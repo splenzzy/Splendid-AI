@@ -12,25 +12,35 @@ export const AmbientBackground = React.memo(function AmbientBackground() {
     let rafId = 0;
     let targetX = 0;
     let targetY = 0;
+    let curX = 0;
+    let curY = 0;
 
     const applyParallax = () => {
-      rafId = 0;
+      curX += (targetX - curX) * 0.14;
+      curY += (targetY - curY) * 0.14;
+
       if (orb1Ref.current) {
-        orb1Ref.current.style.transform = `translate3d(${targetX * 0.8}px, ${targetY * 0.8}px, 0)`;
+        orb1Ref.current.style.transform = `translate3d(${curX * 0.8}px, ${curY * 0.8}px, 0)`;
       }
       if (orb2Ref.current) {
-        orb2Ref.current.style.transform = `translate3d(${-targetX * 1.1}px, ${-targetY * 1.1}px, 0)`;
+        orb2Ref.current.style.transform = `translate3d(${-curX * 1.1}px, ${-curY * 1.1}px, 0)`;
       }
       if (orb3Ref.current) {
-        orb3Ref.current.style.transform = `translate3d(${targetX * 0.6}px, ${-targetY * 0.9}px, 0)`;
+        orb3Ref.current.style.transform = `translate3d(${curX * 0.6}px, ${-curY * 0.9}px, 0)`;
+      }
+
+      if (Math.abs(targetX - curX) > 0.15 || Math.abs(targetY - curY) > 0.15) {
+        rafId = window.requestAnimationFrame(applyParallax);
+      } else {
+        rafId = 0;
       }
     };
 
     const handleMouseMove = (e: MouseEvent) => {
       const { innerWidth, innerHeight } = window;
       if (!innerWidth || !innerHeight) return;
-      targetX = (e.clientX / innerWidth - 0.5) * 35;
-      targetY = (e.clientY / innerHeight - 0.5) * 35;
+      targetX = (e.clientX / innerWidth - 0.5) * 30;
+      targetY = (e.clientY / innerHeight - 0.5) * 30;
       if (!rafId) {
         rafId = window.requestAnimationFrame(applyParallax);
       }
@@ -46,33 +56,39 @@ export const AmbientBackground = React.memo(function AmbientBackground() {
   return (
     <div
       aria-hidden="true"
-      className="pointer-events-none fixed inset-0 overflow-hidden z-0"
+      className="pointer-events-none fixed inset-0 overflow-hidden z-0 contain-strict"
     >
       <div
         ref={orb1Ref}
-        className="absolute -top-44 -left-40 w-[560px] h-[560px] transition-transform duration-700 ease-out"
+        className="absolute -top-48 -left-44 w-[640px] h-[640px] will-change-transform"
       >
         <div
-          className="ambient-orb-1 w-full h-full rounded-full blur-[120px]"
-          style={{ backgroundColor: 'var(--glass-orb-1)' }}
+          className="ambient-orb-1 w-full h-full rounded-full"
+          style={{
+            background: 'radial-gradient(circle, var(--glass-orb-1) 0%, transparent 68%)',
+          }}
         />
       </div>
       <div
         ref={orb2Ref}
-        className="absolute top-1/3 -right-32 w-[520px] h-[520px] transition-transform duration-700 ease-out"
+        className="absolute top-1/4 -right-36 w-[600px] h-[600px] will-change-transform"
       >
         <div
-          className="ambient-orb-2 w-full h-full rounded-full blur-[120px]"
-          style={{ backgroundColor: 'var(--glass-orb-2)' }}
+          className="ambient-orb-2 w-full h-full rounded-full"
+          style={{
+            background: 'radial-gradient(circle, var(--glass-orb-2) 0%, transparent 68%)',
+          }}
         />
       </div>
       <div
         ref={orb3Ref}
-        className="absolute -bottom-36 left-1/4 w-[620px] h-[620px] transition-transform duration-700 ease-out"
+        className="absolute -bottom-44 left-1/4 w-[680px] h-[680px] will-change-transform"
       >
         <div
-          className="ambient-orb-3 w-full h-full rounded-full blur-[140px]"
-          style={{ backgroundColor: 'var(--glass-orb-3)' }}
+          className="ambient-orb-3 w-full h-full rounded-full"
+          style={{
+            background: 'radial-gradient(circle, var(--glass-orb-3) 0%, transparent 68%)',
+          }}
         />
       </div>
     </div>

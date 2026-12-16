@@ -125,6 +125,34 @@ function stripMarkdownForSpeech(markdown: string): string {
     .trim();
 }
 
+async function compressImageDataUrl(dataUrl: string, maxDim = 960, quality = 0.82): Promise<string> {
+  if (!dataUrl || !dataUrl.startsWith('data:image/') || dataUrl.length < 220000) {
+    return dataUrl;
+  }
+  if (typeof document === 'undefined') return dataUrl;
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Image decode failed'));
+      el.src = dataUrl;
+    });
+    const scale = Math.min(1, maxDim / Math.max(img.width || maxDim, img.height || maxDim));
+    const width = Math.max(1, Math.round((img.width || maxDim) * scale));
+    const height = Math.max(1, Math.round((img.height || maxDim) * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return dataUrl;
+    ctx.drawImage(img, 0, 0, width, height);
+    const compressed = canvas.toDataURL('image/jpeg', quality);
+    return compressed.length < dataUrl.length ? compressed : dataUrl;
+  } catch {
+    return dataUrl;
+  }
+}
+
 export default function App() {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [authReady, setAuthReady] = useState(false);
@@ -697,35 +725,115 @@ export default function App() {
     const cleanPrompt = isImageRequest ? (persona === 'image_generation' ? userPrompt : intent.prompt || userPrompt) : userPrompt;
 
     if (isImageRequest) {
-      const startedAt = Date.now();
-      const encodedPrompt = encodeURIComponent(cleanPrompt);
-      const imageUrl = `https://image.pollinations.ai/prompt/${encodedPrompt}?nologo=true&seed=${startedAt}`;
+      setThinkingSteps([
+        'Generating AI image...',
+        'Selecting fastest image model & caching preview...',
+      ]);
+      setIsSending(true);
 
-      const imgMsg: ChatMessage = {
-        id: createId('msg'),
-        role: 'assistant',
-        content: `Generated image for: "${cleanPrompt}"`,
-        imageUrl,
-        imagePrompt: cleanPrompt,
-        modelId: 'pollinations',
-        modelLabel: 'Pollinations.ai',
-        provider: 'pollinations',
-        followUps: buildFollowUpSuggestions({
-          prompt: cleanPrompt,
-          isImage: true,
-          persona,
-        }),
-        latencyMs: Date.now() - startedAt,
-        createdAt: Date.now(),
-      };
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+      abortReasonRef.current = null;
+      const timeoutId = window.setTimeout(() => {
+        abortReasonRef.current = 'timeout';
+        controller.abort();
+      }, 28000);
 
-      const withImage = [...baseMessages, imgMsg];
-      setChats((prev) =>
-        prev.map((c) =>
-          c.id === targetChatId ? { ...c, messages: withImage, updatedAt: Date.now() } : c
-        )
-      );
-      await updateChatRecord(uid, targetChatId, { messages: withImage });
+      try {
+        const res = await fetch(apiUrl('/api/chat'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
+          body: JSON.stringify({
+            action: 'generate_image',
+            prompt: cleanPrompt,
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+
+        if (res.ok && data?.imageUrl) {
+          const compactUrl = await compressImageDataUrl(data.imageUrl);
+          const imgMsg: ChatMessage = {
+            id: createId('msg'),
+            role: 'assistant',
+            content: `Generated image for: "${cleanPrompt}"`,
+            imageUrl: compactUrl,
+            imagePrompt: cleanPrompt,
+            modelId: data.modelId || 'image-gen',
+            modelLabel: data.modelLabel || 'AI Image',
+            provider: data.provider || 'image',
+            followUps: buildFollowUpSuggestions({
+              prompt: cleanPrompt,
+              isImage: true,
+              persona,
+            }),
+            latencyMs: data.latencyMs,
+            createdAt: Date.now(),
+          };
+          const withImage = [...baseMessages, imgMsg];
+          setChats((prev) =>
+            prev.map((c) =>
+              c.id === targetChatId ? { ...c, messages: withImage, updatedAt: Date.now() } : c
+            )
+          );
+          void updateChatRecord(uid, targetChatId, { messages: withImage }).catch(() => {});
+        } else {
+          const errMsg: ChatMessage = {
+            id: createId('msg'),
+            role: 'assistant',
+            content: '',
+            createdAt: Date.now(),
+            modelLabel: 'Image Notice',
+            error:
+              data?.error ||
+              'Image generation failed. Please wait a moment and click Regenerate.',
+          };
+          const withErr = [...baseMessages, errMsg];
+          setChats((prev) =>
+            prev.map((c) =>
+              c.id === targetChatId ? { ...c, messages: withErr, updatedAt: Date.now() } : c
+            )
+          );
+          void updateChatRecord(uid, targetChatId, { messages: withErr }).catch(() => {});
+        }
+      } catch (err) {
+        const wasTimeout = abortReasonRef.current === 'timeout';
+        const isManualAbort = err instanceof DOMException && err.name === 'AbortError' && !wasTimeout;
+        const errMsg: ChatMessage = isManualAbort
+          ? {
+              id: createId('msg'),
+              role: 'assistant',
+              content: 'Image generation stopped.',
+              createdAt: Date.now(),
+              modelLabel: 'SPLENDID AI',
+            }
+          : {
+              id: createId('msg'),
+              role: 'assistant',
+              content: '',
+              createdAt: Date.now(),
+              modelLabel: 'Image Notice',
+              error: wasTimeout
+                ? 'Image generation timed out. Click Regenerate to try again.'
+                : err instanceof Error
+                ? err.message
+                : 'Unable to generate image.',
+            };
+        const withErr = [...baseMessages, errMsg];
+        setChats((prev) =>
+          prev.map((c) =>
+            c.id === targetChatId ? { ...c, messages: withErr, updatedAt: Date.now() } : c
+          )
+        );
+        void updateChatRecord(uid, targetChatId, { messages: withErr }).catch(() => {});
+      } finally {
+        window.clearTimeout(timeoutId);
+        abortReasonRef.current = null;
+        if (abortControllerRef.current === controller) {
+          abortControllerRef.current = null;
+        }
+        setIsSending(false);
+      }
       return;
     }
 
@@ -938,7 +1046,7 @@ export default function App() {
       };
       setChats((prev) => [newChat, ...prev]);
       setActiveChatId(targetChatId);
-      await createChatRecord(uid, newChat);
+      void createChatRecord(uid, newChat).catch(() => {});
     } else {
       setChats((prev) =>
         prev
@@ -949,7 +1057,7 @@ export default function App() {
           )
           .sort((a, b) => b.updatedAt - a.updatedAt)
       );
-      await updateChatRecord(uid, targetChatId, { messages: nextMessages });
+      void updateChatRecord(uid, targetChatId, { messages: nextMessages }).catch(() => {});
     }
 
     if (intent.type !== 'image') {
@@ -988,6 +1096,32 @@ export default function App() {
     setStreamingMessageId((prev) => (prev === id ? null : prev));
   }, []);
 
+  const handleActiveBookmarkToggle = useCallback(
+    (msgId: string) => {
+      if (activeChat?.id) {
+        void handleToggleMessageBookmark(activeChat.id, msgId);
+      }
+    },
+    [activeChat?.id, handleToggleMessageBookmark]
+  );
+
+  const handleActiveTagsUpdate = useCallback(
+    (msgId: string, nextTags: TagItem[]) => {
+      if (activeChat?.id) {
+        void handleUpdateMessageTags(activeChat.id, msgId, nextTags);
+      }
+    },
+    [activeChat?.id, handleUpdateMessageTags]
+  );
+
+  const handleFollowUpSend = useCallback(
+    (followUpPrompt: string) => {
+      void handleSend({ prompt: followUpPrompt, attachments: [] });
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [activeChat?.id, user?.uid, persona, intelligenceMode, selectedModel, compareModels, memories, customInstructions]
+  );
+
   const handleEditMessage = async (userMessageId: string, updatedContent: string) => {
     if (!activeChat || isSending) return;
     const userIdx = activeChat.messages.findIndex(
@@ -1011,7 +1145,7 @@ export default function App() {
         c.id === activeChat.id ? { ...c, messages: baseMessages, updatedAt: Date.now() } : c
       )
     );
-    await updateChatRecord(uid, activeChat.id, { messages: baseMessages });
+    void updateChatRecord(uid, activeChat.id, { messages: baseMessages }).catch(() => {});
 
     await dispatchAssistantResponse({
       uid,
@@ -1046,7 +1180,7 @@ export default function App() {
         c.id === activeChat.id ? { ...c, messages: baseMessages, updatedAt: Date.now() } : c
       )
     );
-    await updateChatRecord(uid, activeChat.id, { messages: baseMessages });
+    void updateChatRecord(uid, activeChat.id, { messages: baseMessages }).catch(() => {});
 
     await dispatchAssistantResponse({
       uid,
@@ -1369,16 +1503,10 @@ export default function App() {
                   onToggleSpeak={handleToggleSpeak}
                   onRegenerate={handleRegenerate}
                   onEditMessage={handleEditMessage}
-                  onToggleBookmark={(msgId) =>
-                    handleToggleMessageBookmark(activeChat.id, msgId)
-                  }
-                  onUpdateTags={(msgId, nextTags) =>
-                    handleUpdateMessageTags(activeChat.id, msgId, nextTags)
-                  }
+                  onToggleBookmark={handleActiveBookmarkToggle}
+                  onUpdateTags={handleActiveTagsUpdate}
                   onOpenArtifact={setActiveArtifact}
-                  onSelectFollowUp={(followUpPrompt) =>
-                    handleSend({ prompt: followUpPrompt, attachments: [] })
-                  }
+                  onSelectFollowUp={handleFollowUpSend}
                   disableActions={isSending}
                 />
               ))}

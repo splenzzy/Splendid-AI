@@ -9,7 +9,7 @@ interface CodeBlockProps {
   children?: React.ReactNode;
 }
 
-function CodeBlock({ className, children }: CodeBlockProps) {
+const CodeBlock = React.memo(function CodeBlock({ className, children }: CodeBlockProps) {
   const [copied, setCopied] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const rawCode = String(children ?? '').replace(/\n$/, '');
@@ -192,7 +192,7 @@ function CodeBlock({ className, children }: CodeBlockProps) {
       )}
     </>
   );
-}
+});
 
 function isSafeUrl(href?: string): boolean {
   if (!href) return false;
@@ -204,7 +204,11 @@ function isSafeUrl(href?: string): boolean {
   }
 }
 
-export function MarkdownRenderer({ content }: { content: string }) {
+export const MarkdownRenderer = React.memo(function MarkdownRenderer({
+  content,
+}: {
+  content: string;
+}) {
   return (
     <div className="prose prose-invert max-w-none text-[15px] leading-[1.65] text-slate-200 break-words">
       <ReactMarkdown
@@ -280,4 +284,4 @@ export function MarkdownRenderer({ content }: { content: string }) {
       </ReactMarkdown>
     </div>
   );
-}
+});

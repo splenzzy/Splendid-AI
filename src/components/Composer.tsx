@@ -82,10 +82,27 @@ export function Composer({
   const personaContainerRef = useRef<HTMLDivElement>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<BlobPart[]>([]);
+  const speechRecognitionRef = useRef<any>(null);
+  const basePromptBeforeVoiceRef = useRef<string>('');
+  const liveFinalTranscriptRef = useRef<string>('');
+  const recordingStartAtRef = useRef<number>(0);
 
   useEffect(() => {
     onDraftChange?.(prompt.trim().length > 0 || attachments.length > 0);
   }, [prompt, attachments.length, onDraftChange]);
+
+  useEffect(() => {
+    return () => {
+      try {
+        speechRecognitionRef.current?.stop?.();
+      } catch {}
+      try {
+        if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+          mediaRecorderRef.current.stop();
+        }
+      } catch {}
+    };
+  }, []);
 
   useEffect(() => {
     if (!draftInsert?.text) return;
@@ -181,15 +198,7 @@ export function Composer({
     setAttachments((prev) => [...prev, ...loaded].slice(0, 4));
   };
 
-  const toggleRecording = async () => {
-    setVoiceError(null);
-
-    if (isRecording && mediaRecorderRef.current) {
-      mediaRecorderRef.current.stop();
-      setIsRecording(false);
-      return;
-    }
-
+  const startMediaRecorderFallback = async () => {
     if (!navigator.mediaDevices?.getUserMedia) {
       setVoiceError('Microphone capture is not supported in this browser.');
       return;
@@ -197,10 +206,13 @@ export function Composer({
 
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const mimeType = MediaRecorder.isTypeSupported('audio/webm') ? 'audio/webm' : '';
-      const recorder = mimeType
-        ? new MediaRecorder(stream, { mimeType })
-        : new MediaRecorder(stream);
+      const preferredTypes = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'];
+      const mimeType = preferredTypes.find((t) => MediaRecorder.isTypeSupported(t)) || '';
+      const options: MediaRecorderOptions = {
+        audioBitsPerSecond: 24000,
+        ...(mimeType ? { mimeType } : {}),
+      };
+      const recorder = new MediaRecorder(stream, options);
 
       audioChunksRef.current = [];
       recorder.ondataavailable = (e) => {
@@ -246,11 +258,111 @@ export function Composer({
       };
 
       mediaRecorderRef.current = recorder;
-      recorder.start();
+      recorder.start(250);
       setIsRecording(true);
     } catch {
       setVoiceError('Microphone permission denied or unavailable.');
     }
+  };
+
+  const toggleRecording = async () => {
+    setVoiceError(null);
+
+    if (isRecording) {
+      if (speechRecognitionRef.current) {
+        try {
+          speechRecognitionRef.current.stop();
+        } catch {}
+        speechRecognitionRef.current = null;
+      }
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        mediaRecorderRef.current.stop();
+      }
+      setIsRecording(false);
+      return;
+    }
+
+    const SpeechRecognitionCtor =
+      typeof window !== 'undefined'
+        ? (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
+        : null;
+
+    if (SpeechRecognitionCtor) {
+      try {
+        const recognition = new SpeechRecognitionCtor();
+        recognition.continuous = true;
+        recognition.interimResults = true;
+        recognition.lang = navigator.language || 'en-US';
+
+        basePromptBeforeVoiceRef.current = prompt.trim();
+        liveFinalTranscriptRef.current = '';
+        recordingStartAtRef.current = Date.now();
+        let fellBackToRecorder = false;
+
+        recognition.onresult = (event: any) => {
+          let finalSegment = '';
+          let interimSegment = '';
+          for (let i = 0; i < event.results.length; i++) {
+            const res = event.results[i];
+            const transcript = res?.[0]?.transcript || '';
+            if (res.isFinal) {
+              finalSegment += transcript;
+            } else {
+              interimSegment += transcript;
+            }
+          }
+          liveFinalTranscriptRef.current = finalSegment;
+          const combinedVoice = `${finalSegment}${interimSegment}`.trim();
+          const base = basePromptBeforeVoiceRef.current;
+          setPrompt(base ? (combinedVoice ? `${base} ${combinedVoice}` : base) : combinedVoice);
+        };
+
+        recognition.onerror = (event: any) => {
+          const errCode = event?.error;
+          if (errCode === 'not-allowed' || errCode === 'permission-denied') {
+            setVoiceError('Microphone permission denied.');
+            setIsRecording(false);
+            speechRecognitionRef.current = null;
+            return;
+          }
+          // If live speech service isn't reachable in this browser/iframe, seamlessly fall back to MediaRecorder
+          if (
+            !fellBackToRecorder &&
+            !liveFinalTranscriptRef.current &&
+            (errCode === 'network' || errCode === 'service-not-allowed' || errCode === 'language-not-supported')
+          ) {
+            fellBackToRecorder = true;
+            try {
+              recognition.abort();
+            } catch {}
+            speechRecognitionRef.current = null;
+            setPrompt(basePromptBeforeVoiceRef.current);
+            void startMediaRecorderFallback();
+            return;
+          }
+          if (errCode !== 'aborted' && errCode !== 'no-speech') {
+            setVoiceError(`Voice input error: ${errCode || 'unavailable'}`);
+          }
+          setIsRecording(false);
+        };
+
+        recognition.onend = () => {
+          if (!fellBackToRecorder) {
+            setIsRecording(false);
+            speechRecognitionRef.current = null;
+          }
+        };
+
+        speechRecognitionRef.current = recognition;
+        recognition.start();
+        setIsRecording(true);
+        return;
+      } catch {
+        // Fall through to MediaRecorder fallback
+      }
+    }
+
+    await startMediaRecorderFallback();
   };
 
   const handleSubmit = (e?: React.FormEvent) => {

@@ -81,7 +81,7 @@ function getHostname(url: string): string {
   }
 }
 
-export function MessageBubble({
+export const MessageBubble = React.memo(function MessageBubble({
   message,
   isLatestAssistant = false,
   isHighlighted = false,
@@ -99,13 +99,19 @@ export function MessageBubble({
 }: MessageBubbleProps) {
   const [copied, setCopied] = useState(false);
   const [councilOpen, setCouncilOpen] = useState(false);
-  const [imgStatus, setImgStatus] = useState<'loading' | 'loaded' | 'error'>('loading');
+  const [imgStatus, setImgStatus] = useState<'loading' | 'loaded' | 'error'>(() =>
+    message.imageUrl?.startsWith('data:') ? 'loaded' : 'loading'
+  );
   const [downloading, setDownloading] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
   const [editDraft, setEditDraft] = useState(message.content || '');
   const [tagPickerOpen, setTagPickerOpen] = useState(false);
   const [isReadingMode, setIsReadingMode] = useState(false);
   const [readingFontSize, setReadingFontSize] = useState<'normal' | 'large' | 'xlarge'>('normal');
+
+  useEffect(() => {
+    setImgStatus(message.imageUrl?.startsWith('data:') ? 'loaded' : 'loading');
+  }, [message.imageUrl]);
 
   useEffect(() => {
     if (!isReadingMode) return;
@@ -127,7 +133,7 @@ export function MessageBubble({
   const onStreamCompleteRef = React.useRef(onStreamComplete);
   onStreamCompleteRef.current = onStreamComplete;
 
-  // Silky smooth 60fps writing animation using requestAnimationFrame with cubic ease-out
+  // Smooth ~30fps throttled writing animation so ReactMarkdown/hljs never stutters on long blocks
   useEffect(() => {
     if (!isStreaming || !fullText) {
       setStreamCursor(fullText.length);
@@ -146,23 +152,26 @@ export function MessageBubble({
     setStreamCursor(0);
     let animationFrameId: number;
     const startTime = performance.now();
-    const targetDuration = Math.min(Math.max(fullText.length * 6, 350), 1600);
+    let lastCommit = 0;
+    const targetDuration = Math.min(Math.max(fullText.length * 3, 280), 850);
 
     const updateStream = (now: number) => {
       const elapsed = now - startTime;
       const progress = Math.min(1, elapsed / targetDuration);
-      // Cubic ease-out for a smooth, fast start that gracefully settles
       const eased = 1 - Math.pow(1 - progress, 3);
       const targetIndex = Math.floor(eased * fullText.length);
 
-      setStreamCursor(targetIndex);
-
-      if (progress < 1) {
-        animationFrameId = requestAnimationFrame(updateStream);
-      } else {
+      if (progress >= 1) {
         setStreamCursor(fullText.length);
         onStreamCompleteRef.current?.(message.id);
+        return;
       }
+
+      if (now - lastCommit >= 34) {
+        lastCommit = now;
+        setStreamCursor(targetIndex);
+      }
+      animationFrameId = requestAnimationFrame(updateStream);
     };
 
     animationFrameId = requestAnimationFrame(updateStream);
@@ -267,7 +276,7 @@ export function MessageBubble({
         animate={MESSAGE_ANIMATE}
         transition={MESSAGE_TRANSITION}
         style={{ transformOrigin: 'bottom right' }}
-        className={`group flex flex-col items-end gap-1.5 rounded-2xl transition-all duration-500 ${
+        className={`chat-message-item group flex flex-col items-end gap-1.5 rounded-2xl transition-colors duration-300 ${
           isHighlighted ? 'ring-2 ring-white/40 bg-white/[0.04] p-2 -m-2' : ''
         }`}
       >
@@ -472,7 +481,7 @@ export function MessageBubble({
       animate={MESSAGE_ANIMATE}
       transition={MESSAGE_TRANSITION}
       style={{ transformOrigin: 'bottom left' }}
-      className={`group w-full flex items-start gap-3.5 rounded-2xl transition-all duration-500 ${
+      className={`chat-message-item group w-full flex items-start gap-3.5 rounded-2xl transition-colors duration-300 ${
         isHighlighted ? 'ring-2 ring-white/40 bg-white/[0.04] p-2.5 -m-2.5' : ''
       }`}
     >
@@ -535,15 +544,26 @@ export function MessageBubble({
               {imgStatus === 'loading' && (
                 <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-xs text-zinc-400 bg-black/40">
                   <ImageIcon className="w-6 h-6 animate-pulse" style={{ color: 'var(--glass-accent)' }} />
-                  <span>Generating image via Pollinations.ai...</span>
+                  <span>Generating image via {message.modelLabel || 'AI Studio'}...</span>
                 </div>
               )}
               {imgStatus === 'error' ? (
-                <div className="p-8 text-center space-y-2">
+                <div className="p-8 text-center space-y-3">
                   <ImageIcon className="w-8 h-8 text-zinc-500 mx-auto" />
                   <p className="text-sm text-zinc-400">
-                    Image preview could not be loaded. Use the download button or try regenerating.
+                    Image preview could not be loaded (provider rate limit or network block).
                   </p>
+                  {onRegenerate && (
+                    <button
+                      type="button"
+                      disabled={disableActions}
+                      onClick={() => onRegenerate(message.id)}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full liquid-drop-btn text-xs font-medium text-white disabled:opacity-40"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>Retry Image</span>
+                    </button>
+                  )}
                 </div>
               ) : (
                 <img
@@ -1034,4 +1054,4 @@ export function MessageBubble({
       </div>
     </motion.div>
   );
-}
+});

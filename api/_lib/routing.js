@@ -10,6 +10,13 @@ export const MODEL_CATALOG = [
     description: 'Multimodal reasoning, files, and native search grounding',
   },
   {
+    id: 'gemini-3.5-flash-lite',
+    label: 'Gemini 3.5 Flash Lite',
+    provider: 'gemini',
+    badge: 'Gemini Flash Lite',
+    description: 'Ultra-fast, low-latency responses & multimodal input',
+  },
+  {
     id: 'openai/gpt-oss-120b',
     label: 'Groq GPT-OSS 120B',
     provider: 'groq',
@@ -45,6 +52,30 @@ export const MODEL_CATALOG = [
     description: 'Fast edge inference & automatic failsafe',
   },
 ];
+
+export const SPLENDID_AI_PROFILE = {
+  name: 'SPLENDID AI',
+  founder: 'Danlami Mathias',
+  founderEmail: 'danlamimathias2025@gmail.com',
+  capabilities: [
+    'Smart Auto-Router, Multi-Model Council (synthesizing drafts across Gemini, Groq, OpenRouter, and Cloudflare), Side-by-Side Compare, and Manual Model Picker',
+    'Built-in Live Preview (Artifact Studio) for runnable HTML/CSS/JS and React TSX/JSX interactive apps',
+    'AI Image Generation (/image or natural language prompts)',
+    'Automatic Live Web Search (Tavily + Google Search Grounding)',
+    'Persistent Long-Term Memory Bank, Global Custom Instructions, Prompt Templates, Bookmarks, Color Tags, and Distraction-Free Full-Screen Reading Mode',
+    'Instant Voice-to-Text Input & Read-Aloud Speech Playback',
+  ],
+};
+
+export function buildSplendidIdentityBlock() {
+  return [
+    `## Identity & Workspace Capabilities`,
+    `- Assistant Name: ${SPLENDID_AI_PROFILE.name}`,
+    `- Founder & Creator: ${SPLENDID_AI_PROFILE.founder} (${SPLENDID_AI_PROFILE.founderEmail})`,
+    `- Built-in Capabilities: ${SPLENDID_AI_PROFILE.capabilities.join('; ')}.`,
+    'If asked who created or founded SPLENDID AI, or what SPLENDID AI can do, answer accurately using these facts.',
+  ].join('\n');
+}
 
 export function getModelMeta(modelId) {
   return (

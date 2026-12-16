@@ -1,6 +1,7 @@
 import { GoogleGenAI, Type } from '@google/genai';
 import {
   buildFollowUpSuggestions,
+  buildSplendidIdentityBlock,
   classifyAutoRoute,
   deduplicateMemories,
   deriveChatTitle,
@@ -141,6 +142,7 @@ async function detectWebSearchIntentWithAI(lastUserMsg, messages = []) {
           contents: classifierPrompt,
           config: {
             temperature: 0,
+            thinkingConfig: { thinkingLevel: 'MINIMAL' },
             responseMimeType: 'application/json',
             responseSchema: {
               type: Type.OBJECT,
@@ -152,7 +154,8 @@ async function detectWebSearchIntentWithAI(lastUserMsg, messages = []) {
             },
           },
         },
-        signal
+        signal,
+        ['gemini-3.5-flash-lite']
       );
       const parsed = JSON.parse((response.text || '{}').trim());
       if (typeof parsed?.needsSearch === 'boolean') {
@@ -239,6 +242,7 @@ function buildSystemInstruction(
   const today = new Date().toISOString().split('T')[0];
   const parts = [
     `You are SPLENDID AI, a precise, high-agency personal AI workspace assistant. Today's date is ${today}.`,
+    buildSplendidIdentityBlock(),
     'Built-in Live Interactive Preview (Artifact Studio): SPLENDID AI includes a built-in Live Preview drawer that automatically detects and runs interactive web UIs directly in the browser. NEVER claim you cannot generate, render, or show a live preview. Whenever the user asks for a live preview, webpage, UI, widget, dashboard, calculator, timer, chart, game, or interactive app, provide a SINGLE complete, self-contained ```html document (starting with <!DOCTYPE html> with all CSS inside <style> and JS inside <script>, or Tailwind CDN) OR a SINGLE self-contained ```tsx / ```jsx React component with `export default function App()` (using React hooks and/or lucide-react icons). Keep everything in one runnable code block so the Open Live Preview button appears immediately.',
     'Response Formatting Guidelines: Organize longer responses clearly for human readability: start with a concise opening summary, use clear section headings (## / ###), short scannable bullet points with bold lead-ins, clean spacing between paragraphs, and brief takeaways. Avoid dense walls of text. When sharing code, use properly tagged fenced code blocks.',
   ];
@@ -299,49 +303,90 @@ function buildOpenAIMessages(messages, systemInstruction, attachments) {
   return formatted;
 }
 
-async function generateWithGeminiFallback(ai, params, signal) {
-  const candidates = ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'];
+async function generateWithGeminiFallback(
+  ai,
+  params,
+  signal,
+  candidates = ['gemini-4-hydrogen', 'gemini-3.5-flash-lite']
+) {
   let lastError = null;
-  for (const model of candidates) {
+  for (let i = 0; i < candidates.length; i++) {
+    const model = candidates[i];
     if (signal?.aborted) {
       throw new ProviderError('Request aborted or timed out.', 504, 'gemini');
     }
+    const hasFallback = i < candidates.length - 1;
+    // Give the primary model a crisp sub-budget when a fast fallback exists so 503 stalls don't freeze UX
+    const subController = hasFallback ? new AbortController() : null;
+    const onParentAbort = () => subController?.abort();
+    if (subController && signal) {
+      signal.addEventListener('abort', onParentAbort, { once: true });
+    }
+    const subTimer = subController ? setTimeout(() => subController.abort(), 5000) : null;
+    const effectiveSignal = subController ? subController.signal : signal;
+
     try {
-      const configWithSignal = signal
-        ? { ...(params.config || {}), abortSignal: signal }
-        : params.config;
+      const baseConfig = { ...(params.config || {}) };
+      if (!baseConfig.thinkingConfig) {
+        baseConfig.thinkingConfig = {
+          thinkingLevel: model === 'gemini-3.5-flash-lite' ? 'MINIMAL' : 'LOW',
+        };
+      }
+      const configWithSignal = effectiveSignal
+        ? { ...baseConfig, abortSignal: effectiveSignal }
+        : baseConfig;
       const response = await ai.models.generateContent({
         ...params,
-        ...(configWithSignal ? { config: configWithSignal } : {}),
+        config: configWithSignal,
         model,
       });
       return { response, model };
     } catch (err) {
       lastError = err;
-      const errMsg = String(err?.message || '').toLowerCase();
-      if (signal?.aborted || err?.name === 'AbortError' || err?.name === 'TimeoutError' || errMsg.includes('abort')) {
+      if (signal?.aborted) {
         throw new ProviderError('Gemini request timed out.', 504, 'gemini');
       }
-      const msg = err?.message || '';
+      const errMsg = String(err?.message || '').toLowerCase();
       const status = Number(err?.status || err?.code || 0);
+      const isSubTimeout =
+        hasFallback &&
+        (subController?.signal?.aborted ||
+          err?.name === 'AbortError' ||
+          err?.name === 'TimeoutError' ||
+          errMsg.includes('abort'));
       if (
+        isSubTimeout ||
         status === 404 ||
         status === 429 ||
         status === 503 ||
-        msg.includes('NOT_FOUND') ||
-        msg.includes('no longer available') ||
-        msg.includes('high demand') ||
-        msg.includes('UNAVAILABLE')
+        errMsg.includes('not_found') ||
+        errMsg.includes('no longer available') ||
+        errMsg.includes('high demand') ||
+        errMsg.includes('rate limit') ||
+        errMsg.includes('unavailable')
       ) {
         continue;
       }
       throw err;
+    } finally {
+      if (subTimer) clearTimeout(subTimer);
+      if (subController && signal) {
+        signal.removeEventListener('abort', onParentAbort);
+      }
     }
   }
   throw lastError;
 }
 
-async function callGemini({ messages, systemInstruction, attachments, useGoogleSearch, signal }) {
+async function callGemini({
+  requestedModel = 'gemini-4-hydrogen',
+  messages,
+  systemInstruction,
+  attachments,
+  useGoogleSearch,
+  thinkingLevel = 'LOW',
+  signal,
+}) {
   const ai = getGeminiClient();
   if (!ai) {
     throw new ProviderError('GEMINI_API_KEY is not configured.', 503, 'gemini');
@@ -384,8 +429,16 @@ async function callGemini({ messages, systemInstruction, attachments, useGoogleS
     return { role, parts };
   });
 
+  const candidates =
+    requestedModel === 'gemini-3.5-flash-lite'
+      ? ['gemini-3.5-flash-lite', 'gemini-4-hydrogen']
+      : ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'];
+
   const config = {
     systemInstruction,
+    thinkingConfig: {
+      thinkingLevel: requestedModel === 'gemini-3.5-flash-lite' ? 'MINIMAL' : thinkingLevel,
+    },
   };
   if (useGoogleSearch) {
     config.tools = [{ googleSearch: {} }];
@@ -398,7 +451,8 @@ async function callGemini({ messages, systemInstruction, attachments, useGoogleS
         contents,
         config,
       },
-      signal
+      signal,
+      candidates
     );
 
     const groundingChunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks || [];
@@ -607,14 +661,17 @@ async function callModelById({
   systemInstruction,
   attachments,
   useNativeSearchFallback,
+  thinkingLevel = 'LOW',
   signal,
 }) {
   if (modelId === 'gemini-4-hydrogen' || modelId === 'gemini-2.5-flash' || modelId === 'gemini-3.5-flash-lite') {
     return callGemini({
+      requestedModel: modelId,
       messages,
       systemInstruction,
       attachments,
       useGoogleSearch: useNativeSearchFallback,
+      thinkingLevel,
       signal,
     });
   }
@@ -667,6 +724,7 @@ async function handleExtractMemories(req, res) {
           {
             contents: prompt,
             config: {
+              thinkingConfig: { thinkingLevel: 'MINIMAL' },
               responseMimeType: 'application/json',
               responseSchema: {
                 type: Type.ARRAY,
@@ -681,7 +739,8 @@ async function handleExtractMemories(req, res) {
               },
             },
           },
-          signal
+          signal,
+          ['gemini-3.5-flash-lite']
         ),
       2800,
       'MemoryExtraction'
@@ -710,8 +769,12 @@ async function handleAutoTitle(req, res) {
           ai,
           {
             contents: `Create a concise 3 to 6 word title (no quotes, no trailing punctuation) summarizing this prompt:\n\n${userMessage.slice(0, 500)}`,
+            config: {
+              thinkingConfig: { thinkingLevel: 'MINIMAL' },
+            },
           },
-          signal
+          signal,
+          ['gemini-3.5-flash-lite']
         ),
       2500,
       'AutoTitle'
@@ -755,6 +818,7 @@ async function handleFollowUps(req, res) {
               contents: prompt,
               config: {
                 temperature: 0.5,
+                thinkingConfig: { thinkingLevel: 'MINIMAL' },
                 responseMimeType: 'application/json',
                 responseSchema: {
                   type: Type.ARRAY,
@@ -762,7 +826,8 @@ async function handleFollowUps(req, res) {
                 },
               },
             },
-            signal
+            signal,
+            ['gemini-3.5-flash-lite']
           ),
         2500,
         'FollowUps'
@@ -785,6 +850,157 @@ async function handleFollowUps(req, res) {
   return res.status(200).json({ followUps: fallback });
 }
 
+async function handleGenerateImage(req, res) {
+  const { prompt = '' } = req.body || {};
+  const cleanPrompt = String(prompt || '').trim();
+  if (!cleanPrompt) {
+    return res.status(400).json({ error: 'Image prompt is required.' });
+  }
+
+  const startedAt = Date.now();
+  const safeSeed = Math.floor(Math.random() * 2147483646) + 1;
+  const errors = [];
+
+  // 1. Cloudflare Workers AI (Flux-1-Schnell -> SDXL) if configured
+  const cfKey = process.env.CLOUDFLARE_API_KEY?.trim();
+  const cfAccount = process.env.CLOUDFLARE_ACCOUNT_ID?.trim();
+  if (cfKey && cfAccount) {
+    for (const cfModel of [
+      '@cf/black-forest-labs/flux-1-schnell',
+      '@cf/stabilityai/stable-diffusion-xl-base-1.0',
+    ]) {
+      try {
+        const resp = await withAbortTimeout(
+          (signal) =>
+            fetch(`https://api.cloudflare.com/client/v4/accounts/${cfAccount}/ai/run/${cfModel}`, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${cfKey}`,
+              },
+              body: JSON.stringify({ prompt: cleanPrompt }),
+              signal,
+            }),
+          14000,
+          `Cloudflare ${cfModel}`
+        );
+
+        const contentType = resp.headers.get('content-type') || '';
+        if (resp.ok && contentType.startsWith('image/')) {
+          const buf = Buffer.from(await resp.arrayBuffer());
+          return res.status(200).json({
+            imageUrl: `data:${contentType};base64,${buf.toString('base64')}`,
+            modelId: cfModel,
+            modelLabel: cfModel.includes('flux') ? 'Cloudflare Flux 1 Schnell' : 'Cloudflare SDXL',
+            provider: 'cloudflare',
+            latencyMs: Date.now() - startedAt,
+          });
+        }
+        const json = await resp.json().catch(() => null);
+        if (resp.ok && json?.result?.image) {
+          return res.status(200).json({
+            imageUrl: `data:image/png;base64,${json.result.image}`,
+            modelId: cfModel,
+            modelLabel: cfModel.includes('flux') ? 'Cloudflare Flux 1 Schnell' : 'Cloudflare SDXL',
+            provider: 'cloudflare',
+            latencyMs: Date.now() - startedAt,
+          });
+        }
+        errors.push(`Cloudflare (${cfModel}): HTTP ${resp.status}`);
+      } catch (err) {
+        errors.push(`Cloudflare (${cfModel}): ${err?.message || 'failed'}`);
+      }
+    }
+  }
+
+  // 2. Gemini Native Image Model (gemini-3.1-flash-lite-image) if GEMINI_API_KEY supports it
+  const ai = getGeminiClient();
+  if (ai) {
+    try {
+      const interaction = await withAbortTimeout(
+        () =>
+          ai.interactions.create({
+            model: 'gemini-3.1-flash-lite-image',
+            input: cleanPrompt,
+            response_format: {
+              type: 'image',
+              aspect_ratio: '1:1',
+            },
+            store: false,
+          }),
+        14000,
+        'Gemini Image'
+      );
+      const img = interaction.output_image;
+      if (img?.data) {
+        const mimeType = img.mime_type || 'image/png';
+        return res.status(200).json({
+          imageUrl: `data:${mimeType};base64,${img.data}`,
+          modelId: 'gemini-3.1-flash-lite-image',
+          modelLabel: 'Gemini Flash Image',
+          provider: 'gemini',
+          latencyMs: Date.now() - startedAt,
+        });
+      }
+      errors.push('Gemini Image: no image bytes returned');
+    } catch (err) {
+      errors.push(`Gemini Image: ${err?.message || 'unavailable'}`);
+    }
+  }
+
+  // 3. Pollinations Flux server-side fetch (with valid 31-bit seed + optional API key)
+  const encodedPrompt = encodeURIComponent(cleanPrompt);
+  const pollinationsUrl = `https://image.pollinations.ai/prompt/${encodedPrompt}?model=flux&width=768&height=768&nologo=true&seed=${safeSeed}`;
+  const pollinationsKey = process.env.POLLINATIONS_API_KEY?.trim();
+
+  try {
+    const resp = await withAbortTimeout(
+      (signal) =>
+        fetch(pollinationsUrl, {
+          headers: pollinationsKey ? { Authorization: `Bearer ${pollinationsKey}` } : {},
+          signal,
+        }),
+      12000,
+      'Pollinations Flux'
+    );
+    const contentType = resp.headers.get('content-type') || '';
+    if (resp.ok && contentType.startsWith('image/')) {
+      const buf = Buffer.from(await resp.arrayBuffer());
+      if (buf.length > 500) {
+        return res.status(200).json({
+          imageUrl: `data:${contentType.split(';')[0]};base64,${buf.toString('base64')}`,
+          modelId: 'pollinations-flux',
+          modelLabel: 'Pollinations Flux',
+          provider: 'pollinations',
+          latencyMs: Date.now() - startedAt,
+        });
+      }
+    }
+    const errBody = await resp.json().catch(() => null);
+    const errMsg = errBody?.error?.message || `HTTP ${resp.status}`;
+    errors.push(`Pollinations Flux: ${errMsg}`);
+
+    // If server IP hit Pollinations' per-network 45s limit, let browser try directly with valid 31-bit seed
+    if (resp.status === 402 || resp.status === 429) {
+      return res.status(200).json({
+        imageUrl: pollinationsUrl,
+        modelId: 'pollinations-flux',
+        modelLabel: 'Pollinations Flux (Direct)',
+        provider: 'pollinations',
+        directFallback: true,
+        notice: errMsg,
+        latencyMs: Date.now() - startedAt,
+      });
+    }
+  } catch (err) {
+    errors.push(`Pollinations Flux: ${err?.message || 'failed'}`);
+  }
+
+  return res.status(502).json({
+    error: `Image generation failed across available models. ${errors.join(' | ')}`,
+  });
+}
+
 export default async function handler(req, res) {
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Method not allowed' });
@@ -799,6 +1015,9 @@ export default async function handler(req, res) {
   }
   if (action === 'follow_ups') {
     return handleFollowUps(req, res);
+  }
+  if (action === 'generate_image') {
+    return handleGenerateImage(req, res);
   }
 
   const startedAt = Date.now();
@@ -1014,9 +1233,13 @@ export default async function handler(req, res) {
                 ai,
                 {
                   contents: judgePrompt,
-                  config: { systemInstruction },
+                  config: {
+                    systemInstruction,
+                    thinkingConfig: { thinkingLevel: 'LOW' },
+                  },
                 },
-                signal
+                signal,
+                ['gemini-3.5-flash-lite', 'gemini-4-hydrogen']
               ),
             Math.min(5500, remainingForJudge - 500),
             'Gemini Judge'

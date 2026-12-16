@@ -36,20 +36,20 @@
   }
 }
 
-/* Authentic Apple-inspired Liquid Glass Material System */
+/* Authentic Apple-inspired Liquid Glass Material System (GPU-tuned for 60fps) */
 .liquid-glass {
   background: linear-gradient(
     155deg,
-    rgba(255, 255, 255, 0.055) 0%,
+    rgba(255, 255, 255, 0.06) 0%,
     rgba(255, 255, 255, 0.02) 100%
   );
-  backdrop-filter: blur(40px) saturate(150%);
-  -webkit-backdrop-filter: blur(40px) saturate(150%);
+  backdrop-filter: blur(14px) saturate(135%);
+  -webkit-backdrop-filter: blur(14px) saturate(135%);
   border: 1px solid rgba(255, 255, 255, 0.12);
   border-top-color: rgba(255, 255, 255, 0.3);
   box-shadow:
-    inset 0 1px 1px rgba(255, 255, 255, 0.22),
-    0 20px 50px rgba(0, 0, 0, 0.6);
+    inset 0 1px 1px rgba(255, 255, 255, 0.2),
+    0 16px 36px rgba(0, 0, 0, 0.5);
 }
 
 .liquid-glass-surface {
@@ -59,9 +59,9 @@
       rgba(255, 255, 255, 0.055) 0%,
       rgba(255, 255, 255, 0.02) 100%
     ),
-    rgba(10, 12, 18, 0.72);
-  backdrop-filter: blur(40px) saturate(150%);
-  -webkit-backdrop-filter: blur(40px) saturate(150%);
+    rgba(10, 12, 18, 0.78);
+  backdrop-filter: blur(20px) saturate(140%);
+  -webkit-backdrop-filter: blur(20px) saturate(140%);
   border: 1px solid rgba(255, 255, 255, 0.12);
   border-top-color: rgba(255, 255, 255, 0.3);
   box-shadow:
@@ -76,9 +76,9 @@
       rgba(255, 255, 255, 0.065) 0%,
       rgba(255, 255, 255, 0.015) 100%
     ),
-    rgba(8, 10, 16, 0.92);
-  backdrop-filter: blur(44px) saturate(160%);
-  -webkit-backdrop-filter: blur(44px) saturate(160%);
+    rgba(8, 10, 16, 0.94);
+  backdrop-filter: blur(22px) saturate(145%);
+  -webkit-backdrop-filter: blur(22px) saturate(145%);
   border: 1px solid rgba(255, 255, 255, 0.14);
   border-top-color: rgba(255, 255, 255, 0.32);
   box-shadow:
@@ -89,11 +89,11 @@
 .liquid-glass-header {
   background: linear-gradient(
     180deg,
-    rgba(255, 255, 255, 0.05) 0%,
-    rgba(255, 255, 255, 0.015) 100%
+    rgba(12, 14, 22, 0.78) 0%,
+    rgba(10, 12, 18, 0.58) 100%
   );
-  backdrop-filter: blur(40px) saturate(150%);
-  -webkit-backdrop-filter: blur(40px) saturate(150%);
+  backdrop-filter: blur(18px) saturate(135%);
+  -webkit-backdrop-filter: blur(18px) saturate(135%);
   border-bottom: 1px solid rgba(255, 255, 255, 0.12);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.18),
@@ -103,17 +103,15 @@
 .liquid-glass-pill {
   background: linear-gradient(
     160deg,
-    rgba(255, 255, 255, 0.055) 0%,
-    rgba(255, 255, 255, 0.02) 100%
+    rgba(255, 255, 255, 0.065) 0%,
+    rgba(255, 255, 255, 0.022) 100%
   );
-  backdrop-filter: blur(40px) saturate(150%);
-  -webkit-backdrop-filter: blur(40px) saturate(150%);
   border: 1px solid rgba(255, 255, 255, 0.12);
   border-top-color: rgba(255, 255, 255, 0.28);
   box-shadow:
-    inset 0 1px 1px rgba(255, 255, 255, 0.2),
-    0 10px 30px rgba(0, 0, 0, 0.45);
-  transition: all 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+    inset 0 1px 1px rgba(255, 255, 255, 0.18),
+    0 8px 22px rgba(0, 0, 0, 0.38);
+  transition: background-color 180ms cubic-bezier(0.16, 1, 0.3, 1), border-color 180ms cubic-bezier(0.16, 1, 0.3, 1), transform 180ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .liquid-glass-pill:hover {
@@ -126,14 +124,12 @@
   background:
     linear-gradient(155deg, rgba(255, 255, 255, 0.1) 0%, rgba(255, 255, 255, 0.02) 100%),
     var(--glass-accent-tint);
-  backdrop-filter: blur(40px) saturate(150%);
-  -webkit-backdrop-filter: blur(40px) saturate(150%);
   border: 1px solid var(--glass-accent-border);
   border-top-color: rgba(255, 255, 255, 0.42);
   box-shadow:
     inset 0 1px 1px rgba(255, 255, 255, 0.28),
-    0 10px 28px -6px var(--glass-accent-glow);
-  transition: all 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+    0 8px 22px -6px var(--glass-accent-glow);
+  transition: background-color 180ms cubic-bezier(0.16, 1, 0.3, 1), border-color 180ms cubic-bezier(0.16, 1, 0.3, 1), transform 180ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .liquid-drop-btn {
@@ -144,8 +140,8 @@
   box-shadow:
     inset 0 1.5px 1px rgba(255, 255, 255, 0.5),
     inset 0 -1px 2px rgba(0, 0, 0, 0.25),
-    0 10px 26px -4px var(--glass-accent-glow);
-  transition: all 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+    0 8px 22px -4px var(--glass-accent-glow);
+  transition: filter 180ms cubic-bezier(0.16, 1, 0.3, 1), transform 180ms cubic-bezier(0.16, 1, 0.3, 1), opacity 180ms ease;
 }
 
 .liquid-drop-btn:hover:not(:disabled) {
@@ -155,6 +151,11 @@
 
 .liquid-drop-btn:active:not(:disabled) {
   transform: scale(0.97);
+}
+
+.chat-message-item {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 160px;
 }
 
 .liquid-sparkle-emblem {
