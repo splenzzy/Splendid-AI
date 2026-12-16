@@ -15,6 +15,7 @@ import {
   FileText,
   Globe,
   Image as ImageIcon,
+  Loader2,
   Maximize2,
   Minimize2,
   Pencil,
@@ -30,6 +31,7 @@ import { extractArtifactFromMarkdown, type CodeArtifact } from '../utils/artifac
 import { getNextStreamIndex } from '../utils/streamText';
 import { getTagColorStyle, removeTagFromList } from '../utils/tags';
 import { AppLogo } from './AppLogo';
+import { ConfirmDialog } from './ConfirmDialog';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { TagBadge } from './TagBadge';
 import { TagPickerPopover } from './TagPickerPopover';
@@ -60,14 +62,15 @@ const MESSAGE_TRANSITION = {
 interface MessageBubbleProps {
   message: ChatMessage;
   isLatestAssistant?: boolean;
+  hasSubsequentMessages?: boolean;
   isHighlighted?: boolean;
   isSpeaking: boolean;
   isStreaming?: boolean;
   onStreamComplete?: (messageId: string) => void;
   onToggleSpeak: (messageId: string, text: string) => void;
   onRegenerate?: (messageId: string) => void;
-  onEditMessage?: (messageId: string, newContent: string) => void;
-  onToggleBookmark?: (messageId: string) => void;
+  onEditMessage?: (messageId: string, newContent: string) => Promise<void> | void;
+  onToggleBookmark?: (messageId: string) => Promise<void> | void;
   onUpdateTags?: (messageId: string, tags: TagItem[]) => void;
   onOpenArtifact?: (artifact: CodeArtifact) => void;
   onSelectFollowUp?: (prompt: string) => void;
@@ -85,6 +88,7 @@ function getHostname(url: string): string {
 export const MessageBubble = React.memo(function MessageBubble({
   message,
   isLatestAssistant = false,
+  hasSubsequentMessages = false,
   isHighlighted = false,
   isSpeaking,
   isStreaming = false,
@@ -106,6 +110,9 @@ export const MessageBubble = React.memo(function MessageBubble({
   const [downloading, setDownloading] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
   const [editDraft, setEditDraft] = useState(message.content || '');
+  const [pendingEditText, setPendingEditText] = useState<string | null>(null);
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [bookmarkPending, setBookmarkPending] = useState(false);
   const [tagPickerOpen, setTagPickerOpen] = useState(false);
   const [isReadingMode, setIsReadingMode] = useState(false);
   const [readingFontSize, setReadingFontSize] = useState<'normal' | 'large' | 'xlarge'>('normal');
@@ -264,9 +271,31 @@ export const MessageBubble = React.memo(function MessageBubble({
 
   const handleSaveEdit = () => {
     const trimmed = editDraft.trim();
-    if (!trimmed || !onEditMessage) return;
-    setIsEditing(false);
-    onEditMessage(message.id, trimmed);
+    if (!trimmed || !onEditMessage || savingEdit) return;
+    setPendingEditText(trimmed);
+  };
+
+  const handleConfirmSaveEdit = async () => {
+    if (!pendingEditText || !onEditMessage || savingEdit) return;
+    const textToSubmit = pendingEditText;
+    setSavingEdit(true);
+    try {
+      setIsEditing(false);
+      setPendingEditText(null);
+      await onEditMessage(message.id, textToSubmit);
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
+  const handleBookmarkClick = async () => {
+    if (!onToggleBookmark || bookmarkPending) return;
+    setBookmarkPending(true);
+    try {
+      await onToggleBookmark(message.id);
+    } finally {
+      setBookmarkPending(false);
+    }
   };
 
   if (message.role === 'user') {
@@ -404,20 +433,25 @@ export const MessageBubble = React.memo(function MessageBubble({
             {onToggleBookmark && (
               <button
                 type="button"
-                onClick={() => onToggleBookmark(message.id)}
+                disabled={bookmarkPending}
+                onClick={handleBookmarkClick}
                 aria-pressed={Boolean(message.bookmarked)}
                 aria-label={message.bookmarked ? 'Remove message bookmark' : 'Bookmark message'}
-                className={`inline-flex items-center gap-1 px-2 py-1 rounded-full text-[11px] transition-colors whitespace-nowrap ${
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-full text-[11px] transition-colors whitespace-nowrap disabled:opacity-60 ${
                   message.bookmarked
                     ? 'text-white bg-white/[0.1] border border-white/20'
                     : 'text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06]'
                 }`}
               >
-                <Bookmark
-                  className={`w-3 h-3 ${message.bookmarked ? 'fill-current' : ''}`}
-                  style={message.bookmarked ? { color: 'var(--glass-accent)' } : undefined}
-                />
-                <span>{message.bookmarked ? 'Saved' : 'Bookmark'}</span>
+                {bookmarkPending ? (
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                ) : (
+                  <Bookmark
+                    className={`w-3 h-3 ${message.bookmarked ? 'fill-current' : ''}`}
+                    style={message.bookmarked ? { color: 'var(--glass-accent)' } : undefined}
+                  />
+                )}
+                <span>{bookmarkPending ? 'Saving...' : message.bookmarked ? 'Saved' : 'Bookmark'}</span>
               </button>
             )}
 
@@ -466,6 +500,21 @@ export const MessageBubble = React.memo(function MessageBubble({
             )}
           </div>
         )}
+        <ConfirmDialog
+          isOpen={pendingEditText !== null}
+          title="Confirm Prompt Edit & Resend"
+          description={
+            hasSubsequentMessages
+              ? 'Applying this edit will replace following messages in this thread and generate a fresh response.'
+              : 'Confirm sending this updated prompt?'
+          }
+          details={pendingEditText ? [pendingEditText.slice(0, 180)] : undefined}
+          confirmLabel="Confirm & Resend"
+          loadingLabel="Updating..."
+          loading={savingEdit}
+          onConfirm={handleConfirmSaveEdit}
+          onCancel={() => setPendingEditText(null)}
+        />
       </motion.div>
     );
   }
@@ -849,20 +898,25 @@ export const MessageBubble = React.memo(function MessageBubble({
             {onToggleBookmark && (
               <button
                 type="button"
-                onClick={() => onToggleBookmark(message.id)}
+                disabled={bookmarkPending}
+                onClick={handleBookmarkClick}
                 aria-pressed={Boolean(message.bookmarked)}
                 aria-label={message.bookmarked ? 'Remove message bookmark' : 'Bookmark message'}
-                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] transition-colors whitespace-nowrap shrink-0 ${
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] transition-colors whitespace-nowrap shrink-0 disabled:opacity-60 ${
                   message.bookmarked
                     ? 'text-white bg-white/[0.1] border border-white/20'
                     : 'text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.1]'
                 }`}
               >
-                <Bookmark
-                  className={`w-3 h-3 ${message.bookmarked ? 'fill-current' : ''}`}
-                  style={message.bookmarked ? { color: 'var(--glass-accent)' } : undefined}
-                />
-                <span>{message.bookmarked ? 'Saved' : 'Bookmark'}</span>
+                {bookmarkPending ? (
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                ) : (
+                  <Bookmark
+                    className={`w-3 h-3 ${message.bookmarked ? 'fill-current' : ''}`}
+                    style={message.bookmarked ? { color: 'var(--glass-accent)' } : undefined}
+                  />
+                )}
+                <span>{bookmarkPending ? 'Saving...' : message.bookmarked ? 'Saved' : 'Bookmark'}</span>
               </button>
             )}
 

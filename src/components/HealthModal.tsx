@@ -2,13 +2,16 @@ import React, { useEffect } from 'react';
 import { Activity, RefreshCw, ShieldCheck, X } from 'lucide-react';
 import type { HealthStatus } from '../types';
 
-interface HealthModalProps {
-  isOpen: boolean;
-  onClose: () => void;
+export interface HealthStatusContentProps {
   health: HealthStatus | null;
   loading: boolean;
   error: string | null;
   onRefresh: () => void;
+}
+
+interface HealthModalProps extends HealthStatusContentProps {
+  isOpen: boolean;
+  onClose: () => void;
 }
 
 const ENV_VAR_DETAILS: {
@@ -40,6 +43,96 @@ const ENV_VAR_DETAILS: {
     role: 'Live Tavily Web Search Snippets & Source Citations',
   },
 ];
+
+export function HealthStatusContent({
+  health,
+  loading,
+  error,
+  onRefresh,
+}: HealthStatusContentProps) {
+  return (
+    <div className="space-y-4">
+      <div className="flex items-start gap-2.5 p-3 rounded-2xl liquid-glass text-xs text-slate-200 leading-relaxed">
+        <ShieldCheck
+          className="w-4 h-4 shrink-0 mt-0.5"
+          style={{ color: 'var(--glass-accent)' }}
+        />
+        <span>
+          All API keys are read strictly on the server via{' '}
+          <code className="font-mono" style={{ color: 'var(--glass-accent-soft)' }}>
+            process.env
+          </code>{' '}
+          and never exposed to the browser.
+        </span>
+      </div>
+
+      {error && (
+        <div className="p-3 rounded-2xl border border-red-500/35 bg-red-500/10 text-xs text-red-200">
+          {error}
+        </div>
+      )}
+
+      <div className="divide-y divide-white/[0.1] rounded-2xl liquid-glass overflow-hidden">
+        {ENV_VAR_DETAILS.map((item) => {
+          const configured = health ? Boolean(health.keys[item.key]) : false;
+          return (
+            <div
+              key={item.key}
+              className="flex items-center justify-between gap-3 px-4 py-3"
+            >
+              <div className="min-w-0">
+                <p className="text-xs font-mono font-medium text-slate-100 break-all">
+                  {item.key}
+                </p>
+                <p className="text-[11px] text-slate-400 mt-0.5">{item.role}</p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <span
+                  aria-hidden="true"
+                  className={`w-2.5 h-2.5 rounded-full ${
+                    loading
+                      ? 'bg-slate-500'
+                      : configured
+                      ? 'bg-emerald-500'
+                      : 'bg-red-500'
+                  }`}
+                />
+                <span
+                  className={`text-xs font-medium whitespace-nowrap ${
+                    loading
+                      ? 'text-slate-400'
+                      : configured
+                      ? 'text-emerald-400'
+                      : 'text-red-400'
+                  }`}
+                >
+                  {loading ? 'Checking' : configured ? 'Configured' : 'Missing'}
+                </span>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      <div className="flex items-center justify-between gap-3 pt-1">
+        <span className="text-[11px] font-mono text-slate-400 tabular-nums truncate">
+          {health?.timestamp
+            ? `Checked ${new Date(health.timestamp).toLocaleTimeString()}`
+            : 'Live /api/health check'}
+        </span>
+        <button
+          type="button"
+          onClick={onRefresh}
+          disabled={loading}
+          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-full liquid-glass-pill text-slate-100 disabled:opacity-50 whitespace-nowrap shrink-0"
+        >
+          <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+          <span>Refresh Status</span>
+        </button>
+      </div>
+    </div>
+  );
+}
 
 export function HealthModal({
   isOpen,
@@ -90,85 +183,13 @@ export function HealthModal({
           </button>
         </div>
 
-        <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-5 space-y-4">
-          <div className="flex items-start gap-2.5 p-3 rounded-2xl liquid-glass text-xs text-slate-200 leading-relaxed">
-            <ShieldCheck
-              className="w-4 h-4 shrink-0 mt-0.5"
-              style={{ color: 'var(--glass-accent)' }}
-            />
-            <span>
-              All API keys are read strictly on the server via{' '}
-              <code className="font-mono" style={{ color: 'var(--glass-accent-soft)' }}>
-                process.env
-              </code>{' '}
-              and never exposed to the browser.
-            </span>
-          </div>
-
-          {error && (
-            <div className="p-3 rounded-2xl border border-red-500/35 bg-red-500/10 text-xs text-red-200">
-              {error}
-            </div>
-          )}
-
-          <div className="divide-y divide-white/[0.1] rounded-2xl liquid-glass overflow-hidden">
-            {ENV_VAR_DETAILS.map((item) => {
-              const configured = health ? Boolean(health.keys[item.key]) : false;
-              return (
-                <div
-                  key={item.key}
-                  className="flex items-center justify-between gap-3 px-4 py-3"
-                >
-                  <div className="min-w-0">
-                    <p className="text-xs font-mono font-medium text-slate-100 break-all">
-                      {item.key}
-                    </p>
-                    <p className="text-[11px] text-slate-400 mt-0.5">{item.role}</p>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <span
-                      aria-hidden="true"
-                      className={`w-2.5 h-2.5 rounded-full ${
-                        loading
-                          ? 'bg-slate-500'
-                          : configured
-                          ? 'bg-emerald-500'
-                          : 'bg-red-500'
-                      }`}
-                    />
-                    <span
-                      className={`text-xs font-medium whitespace-nowrap ${
-                        loading
-                          ? 'text-slate-400'
-                          : configured
-                          ? 'text-emerald-400'
-                          : 'text-red-400'
-                      }`}
-                    >
-                      {loading ? 'Checking' : configured ? 'Configured' : 'Missing'}
-                    </span>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-
-        <div className="shrink-0 flex items-center justify-between gap-3 px-5 py-3.5 border-t border-white/[0.12] bg-white/[0.02]">
-          <span className="text-[11px] font-mono text-slate-400 tabular-nums truncate">
-            {health?.timestamp
-              ? `Checked ${new Date(health.timestamp).toLocaleTimeString()}`
-              : 'Live /api/health check'}
-          </span>
-          <button
-            type="button"
-            onClick={onRefresh}
-            disabled={loading}
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-full liquid-glass-pill text-slate-100 disabled:opacity-50 whitespace-nowrap shrink-0"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-            <span>Refresh Status</span>
-          </button>
+        <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-5">
+          <HealthStatusContent
+            health={health}
+            loading={loading}
+            error={error}
+            onRefresh={onRefresh}
+          />
         </div>
       </div>
     </div>

@@ -360,6 +360,14 @@
   background: rgba(161, 161, 170, 0.38);
 }
 
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
 /* Highlight.js dark syntax palette */
 .hljs {
   color: #e2e8f0;

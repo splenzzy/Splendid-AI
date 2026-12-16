@@ -11,6 +11,7 @@ import {
   getModelMeta,
   getPersonaPreset,
   needsWebSearch,
+  sanitizeRefinedImagePrompt,
   shouldClassifyWebSearchWithAI,
   withAbortTimeout,
 } from './_lib/routing.js';
@@ -850,6 +851,83 @@ async function handleFollowUps(req, res) {
   return res.status(200).json({ followUps: fallback });
 }
 
+async function refineImagePromptInvisible(rawPrompt) {
+  const clean = String(rawPrompt || '').trim();
+  if (!clean) return clean;
+
+  const systemInstruction = [
+    'You are an invisible image-generation prompt enhancer.',
+    'Rewrite the user prompt into a single vivid, cohesive visual generation prompt optimized for modern diffusion and native image models.',
+    'Preserve 100% of the user subject, characters, text, objects, and explicit style choices—never invent unrelated subjects.',
+    'Enhance implicit visual clarity with tasteful lighting, framing/composition, surface texture, atmosphere, and color harmony.',
+    'Output ONLY the final refined prompt in plain text (under 360 characters), with zero quotes, zero labels, and zero commentary.',
+  ].join(' ');
+
+  const ai = getGeminiClient();
+  if (ai) {
+    try {
+      const interaction = await withAbortTimeout(
+        () =>
+          ai.interactions.create({
+            model: 'gemini-3.5-flash-lite',
+            system_instruction: systemInstruction,
+            input: clean.slice(0, 600),
+            generation_config: {
+              thinking_level: 'minimal',
+              temperature: 0.65,
+            },
+            store: false,
+          }),
+        2000,
+        'ImagePromptRefine'
+      );
+      const refined = sanitizeRefinedImagePrompt(interaction?.output_text, clean);
+      if (refined && refined !== clean) {
+        return refined;
+      }
+    } catch {
+      // Fall through cleanly to Groq or raw prompt
+    }
+  }
+
+  const groqKey = process.env.GROQ_API_KEY?.trim();
+  if (groqKey) {
+    try {
+      const resp = await withAbortTimeout(
+        (signal) =>
+          fetch('https://api.groq.com/openai/v1/chat/completions', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${groqKey}`,
+            },
+            signal,
+            body: JSON.stringify({
+              model: 'openai/gpt-oss-120b',
+              temperature: 0.65,
+              max_tokens: 180,
+              messages: [
+                { role: 'system', content: systemInstruction },
+                { role: 'user', content: clean.slice(0, 600) },
+              ],
+            }),
+          }),
+        2000,
+        'ImagePromptRefineGroq'
+      );
+      if (resp.ok) {
+        const data = await resp.json().catch(() => ({}));
+        const candidate = data?.choices?.[0]?.message?.content;
+        return sanitizeRefinedImagePrompt(candidate, clean);
+      }
+    } catch {
+      // Fall back transparently to original prompt
+    }
+  }
+
+  return clean;
+}
+
 async function handleGenerateImage(req, res) {
   const { prompt = '' } = req.body || {};
   const cleanPrompt = String(prompt || '').trim();
@@ -860,6 +938,9 @@ async function handleGenerateImage(req, res) {
   const startedAt = Date.now();
   const safeSeed = Math.floor(Math.random() * 2147483646) + 1;
   const errors = [];
+
+  // Silently optimize prompt on the server for richer composition & lighting (invisible to user UI)
+  const generationPrompt = await refineImagePromptInvisible(cleanPrompt);
 
   // 1. Cloudflare Workers AI (Flux-1-Schnell -> SDXL) if configured
   const cfKey = process.env.CLOUDFLARE_API_KEY?.trim();
@@ -878,7 +959,7 @@ async function handleGenerateImage(req, res) {
                 'Content-Type': 'application/json',
                 Authorization: `Bearer ${cfKey}`,
               },
-              body: JSON.stringify({ prompt: cleanPrompt }),
+              body: JSON.stringify({ prompt: generationPrompt }),
               signal,
             }),
           14000,
@@ -921,7 +1002,7 @@ async function handleGenerateImage(req, res) {
         () =>
           ai.interactions.create({
             model: 'gemini-3.1-flash-lite-image',
-            input: cleanPrompt,
+            input: generationPrompt,
             response_format: {
               type: 'image',
               aspect_ratio: '1:1',
@@ -949,7 +1030,7 @@ async function handleGenerateImage(req, res) {
   }
 
   // 3. Pollinations Flux server-side fetch (with valid 31-bit seed + optional API key)
-  const encodedPrompt = encodeURIComponent(cleanPrompt);
+  const encodedPrompt = encodeURIComponent(generationPrompt);
   const pollinationsUrl = `https://image.pollinations.ai/prompt/${encodedPrompt}?model=flux&width=768&height=768&nologo=true&seed=${safeSeed}`;
   const pollinationsKey = process.env.POLLINATIONS_API_KEY?.trim();
 

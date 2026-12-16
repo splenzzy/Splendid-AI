@@ -1,19 +1,20 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-  Activity,
   ArrowUpRight,
-  BarChart3,
   Bookmark,
-  Brain,
   Check,
+  CheckCircle2,
+  Clock,
+  LayoutGrid,
+  Loader2,
   LogIn,
   LogOut,
   MessageSquare,
   Pencil,
   Pin,
   Plus,
+  RotateCcw,
   Search,
-  Settings,
   SlidersHorizontal,
   Sparkles,
   Tag,
@@ -24,7 +25,6 @@ import { MODEL_CATALOG } from '../../api/_lib/routing.js';
 import type {
   ChatThread,
   CustomInstructionsSettings,
-  HealthStatus,
   IntelligenceMode,
   PromptTemplate,
   TagColorId,
@@ -42,7 +42,7 @@ import {
 } from '../utils/tags';
 import { filterTemplates } from '../utils/workspaceBackup';
 import { AppLogo } from './AppLogo';
-import { PWAInstallButton } from './PWAInstallButton';
+import { ConfirmDialog } from './ConfirmDialog';
 import { TagBadge } from './TagBadge';
 import { TagPickerPopover } from './TagPickerPopover';
 
@@ -54,10 +54,10 @@ interface SidebarProps {
   activeChatId: string | null;
   onSelectChat: (chatId: string) => void;
   onNewChat: () => void;
-  onRenameChat: (chatId: string, title: string) => void;
-  onDeleteChat: (chatId: string) => void;
-  onTogglePinChat: (chatId: string) => void;
-  onUpdateChatTags: (chatId: string, tags: TagItem[]) => void;
+  onRenameChat: (chatId: string, title: string) => Promise<void> | void;
+  onDeleteChat: (chatId: string) => Promise<void> | void;
+  onTogglePinChat: (chatId: string) => Promise<void> | void;
+  onUpdateChatTags: (chatId: string, tags: TagItem[]) => Promise<void> | void;
   hasMoreChats?: boolean;
   loadingMoreChats?: boolean;
   onLoadMoreChats?: () => void;
@@ -83,15 +83,10 @@ interface SidebarProps {
   onChangeSelectedModel: (modelId: string) => void;
   compareModels: string[];
   onToggleCompareModel: (modelId: string) => void;
+  onChangeCompareModels?: (modelIds: string[]) => void;
+  onNotifyStatus?: (state: 'loading' | 'confirmed' | 'error', message: string) => void;
   customInstructions: CustomInstructionsSettings;
-  memoryCount: number;
-  bookmarkCount: number;
-  onOpenBookmarks: () => void;
-  onOpenMemoryBank: () => void;
   onOpenChatSettings: () => void;
-  onOpenChatAnalytics: () => void;
-  onOpenHealthModal: () => void;
-  healthStatus: HealthStatus | null;
   user: {
     uid: string;
     displayName: string | null;
@@ -152,15 +147,10 @@ export function Sidebar({
   onChangeSelectedModel,
   compareModels,
   onToggleCompareModel,
+  onChangeCompareModels,
+  onNotifyStatus,
   customInstructions,
-  memoryCount,
-  bookmarkCount,
-  onOpenBookmarks,
-  onOpenMemoryBank,
   onOpenChatSettings,
-  onOpenChatAnalytics,
-  onOpenHealthModal,
-  healthStatus,
   user,
   firebaseReady,
   onGoogleSignIn,
@@ -175,6 +165,10 @@ export function Sidebar({
   const [editingChatId, setEditingChatId] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState('');
 
+  // Confirmation & loading states for destructive / persistent actions
+  const [pendingDeleteChat, setPendingDeleteChat] = useState<ChatThread | null>(null);
+  const [deletingChat, setDeletingChat] = useState(false);
+
   // Prompt Templates state
   const [templateQuery, setTemplateQuery] = useState('');
   const [templateCategory, setTemplateCategory] = useState<TemplateCategory | 'all'>('all');
@@ -187,6 +181,23 @@ export function Sidebar({
   const [tplTags, setTplTags] = useState<TagItem[]>([]);
   const [tplTagPickerOpen, setTplTagPickerOpen] = useState(false);
   const [savingTpl, setSavingTpl] = useState(false);
+  const [tplStatus, setTplStatus] = useState<string | null>(null);
+  const [pendingDeleteTemplate, setPendingDeleteTemplate] = useState<PromptTemplate | null>(null);
+  const [deletingTemplate, setDeletingTemplate] = useState(false);
+
+  // Controls tab draft state (confirm before applying)
+  const [draftMode, setDraftMode] = useState<IntelligenceMode>(intelligenceMode);
+  const [draftModel, setDraftModel] = useState<string>(selectedModel);
+  const [draftCompare, setDraftCompare] = useState<string[]>(compareModels);
+  const [confirmControlsOpen, setConfirmControlsOpen] = useState(false);
+  const [applyingControls, setApplyingControls] = useState(false);
+  const [controlsStatus, setControlsStatus] = useState<string | null>(null);
+
+  useEffect(() => {
+    setDraftMode(intelligenceMode);
+    setDraftModel(selectedModel);
+    setDraftCompare(compareModels);
+  }, [intelligenceMode, selectedModel, compareModels]);
 
   const workspaceTags = useMemo(() => collectWorkspaceTags(chats), [chats]);
 
@@ -218,19 +229,7 @@ export function Sidebar({
     );
   }, [templates, templateQuery, templateCategory, tplTagFilter]);
 
-  const configuredKeysCount = healthStatus
-    ? Object.values(healthStatus.keys).filter(Boolean).length
-    : null;
 
-  const totalMessageCount = useMemo(
-    () =>
-      chats.reduce(
-        (sum, c) =>
-          sum + (typeof c.messageCount === 'number' ? c.messageCount : c.messages?.length || 0),
-        0
-      ),
-    [chats]
-  );
 
   useEffect(() => {
     if (!isOpen) return;
@@ -278,6 +277,8 @@ export function Sidebar({
     e.preventDefault();
     if (!tplTitle.trim() || !tplContent.trim() || savingTpl) return;
     setSavingTpl(true);
+    setTplStatus(null);
+    onNotifyStatus?.('loading', editingTemplateId ? 'Updating template...' : 'Saving template...');
     try {
       if (editingTemplateId) {
         await onUpdateTemplate(editingTemplateId, {
@@ -286,6 +287,8 @@ export function Sidebar({
           category: tplCategory,
           tags: sanitizeTags(tplTags),
         });
+        setTplStatus('Template updated & confirmed.');
+        onNotifyStatus?.('confirmed', 'Template updated');
       } else {
         await onAddTemplate({
           title: tplTitle.trim(),
@@ -293,6 +296,8 @@ export function Sidebar({
           category: tplCategory,
           tags: sanitizeTags(tplTags),
         });
+        setTplStatus('Template saved & confirmed.');
+        onNotifyStatus?.('confirmed', 'Template saved');
       }
       setShowTemplateForm(false);
       setEditingTemplateId(null);
@@ -300,8 +305,108 @@ export function Sidebar({
       setTplContent('');
       setTplTags([]);
       setTplTagPickerOpen(false);
+      setTimeout(() => setTplStatus(null), 2600);
+    } catch {
+      onNotifyStatus?.('error', 'Failed to save template.');
     } finally {
       setSavingTpl(false);
+    }
+  };
+
+  const handleConfirmDeleteChat = async () => {
+    if (!pendingDeleteChat || deletingChat) return;
+    setDeletingChat(true);
+    onNotifyStatus?.('loading', 'Deleting chat...');
+    try {
+      await onDeleteChat(pendingDeleteChat.id);
+      onNotifyStatus?.('confirmed', 'Chat deleted');
+    } catch {
+      onNotifyStatus?.('error', 'Failed to delete chat.');
+    } finally {
+      setDeletingChat(false);
+      setPendingDeleteChat(null);
+    }
+  };
+
+  const handleConfirmDeleteTemplate = async () => {
+    if (!pendingDeleteTemplate || deletingTemplate) return;
+    setDeletingTemplate(true);
+    onNotifyStatus?.('loading', 'Deleting template...');
+    try {
+      await onDeleteTemplate(pendingDeleteTemplate.id);
+      setTplStatus('Template deleted.');
+      onNotifyStatus?.('confirmed', 'Template deleted');
+      setTimeout(() => setTplStatus(null), 2600);
+    } catch {
+      onNotifyStatus?.('error', 'Failed to delete template.');
+    } finally {
+      setDeletingTemplate(false);
+      setPendingDeleteTemplate(null);
+    }
+  };
+
+  const controlsCompareDirty =
+    draftCompare.length !== compareModels.length ||
+    draftCompare.some((id, idx) => id !== compareModels[idx]);
+
+  const controlsPendingList = useMemo(() => {
+    const diffs: string[] = [];
+    if (draftMode !== intelligenceMode) {
+      const from = INTELLIGENCE_MODES.find((m) => m.value === intelligenceMode)?.label || intelligenceMode;
+      const to = INTELLIGENCE_MODES.find((m) => m.value === draftMode)?.label || draftMode;
+      diffs.push(`Intelligence Mode: ${from} → ${to}`);
+    }
+    if (draftModel !== selectedModel) {
+      const from = MODEL_CATALOG.find((m) => m.id === selectedModel)?.label || selectedModel;
+      const to = MODEL_CATALOG.find((m) => m.id === draftModel)?.label || draftModel;
+      diffs.push(`Locked Model: ${from} → ${to}`);
+    }
+    if (controlsCompareDirty) {
+      const labels = draftCompare.map((id) => MODEL_CATALOG.find((m) => m.id === id)?.label || id);
+      diffs.push(`Compare Models: ${labels.join(', ')}`);
+    }
+    return diffs;
+  }, [draftMode, intelligenceMode, draftModel, selectedModel, controlsCompareDirty, draftCompare]);
+
+  const handleToggleDraftCompare = (modelId: string) => {
+    setControlsStatus(null);
+    setDraftCompare((prev) => {
+      if (prev.includes(modelId)) {
+        if (prev.length <= 2) return prev;
+        return prev.filter((id) => id !== modelId);
+      }
+      if (prev.length >= 3) {
+        return [...prev.slice(1), modelId];
+      }
+      return [...prev, modelId];
+    });
+  };
+
+  const handleApplyConfirmedControls = async () => {
+    setApplyingControls(true);
+    onNotifyStatus?.('loading', 'Applying control changes...');
+    try {
+      if (draftMode !== intelligenceMode) {
+        onChangeIntelligenceMode(draftMode);
+      }
+      if (draftModel !== selectedModel) {
+        onChangeSelectedModel(draftModel);
+      }
+      if (controlsCompareDirty) {
+        if (onChangeCompareModels) {
+          onChangeCompareModels(draftCompare);
+        } else {
+          draftCompare
+            .filter((id) => !compareModels.includes(id))
+            .forEach((id) => onToggleCompareModel(id));
+        }
+      }
+      setControlsStatus('Changes confirmed & active.');
+      onNotifyStatus?.('confirmed', 'Routing controls confirmed');
+      setTimeout(() => setControlsStatus(null), 2600);
+    } finally {
+      setApplyingControls(false);
+      setConfirmControlsOpen(false);
     }
   };
 
@@ -311,19 +416,22 @@ export function Sidebar({
       className="w-[284px] max-w-[calc(100vw-3rem)] lg:max-w-full h-full max-h-dvh flex flex-col min-h-0 overflow-y-auto bg-gradient-to-b from-white/[0.05] to-white/[0.02] bg-[#080A10]/65 backdrop-blur-2xl backdrop-saturate-150 border-r border-white/[0.12] shadow-[inset_0_1px_1px_rgba(255,255,255,0.2),0_20px_50px_rgba(0,0,0,0.6)] select-none"
     >
       {/* Top Brand + New Chat + Section Tabs */}
-      <div className="shrink-0 p-3.5 space-y-2.5 border-b border-white/[0.1]">
+      <div className="shrink-0 px-3.5 pt-4 pb-3 space-y-3 border-b border-white/[0.08]">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
             <AppLogo size="sm" rounded="xl" />
-            <span className="text-base font-bold tracking-tight font-display text-white whitespace-nowrap shrink-0">
+            <span className="text-[15px] font-bold tracking-tight font-display text-white whitespace-nowrap shrink-0">
               SPLENDID AI
+            </span>
+            <span className="px-2 py-0.5 rounded-full bg-white/[0.06] border border-white/[0.12] text-[10px] font-medium text-slate-300 whitespace-nowrap shrink-0">
+              v2.5
             </span>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close navigation sidebar"
-            className="lg:hidden p-1.5 rounded-xl text-slate-300 hover:text-white hover:bg-white/[0.1] transition-colors"
+            className="lg:hidden w-8 h-8 rounded-full liquid-glass-pill flex items-center justify-center text-slate-300 hover:text-white shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
@@ -336,56 +444,65 @@ export function Sidebar({
             setSidebarTab('chats');
             onClose();
           }}
-          className="w-full flex items-center justify-center gap-2 px-3.5 py-2 rounded-2xl liquid-drop-btn text-white text-sm font-medium whitespace-nowrap overflow-hidden"
+          style={{
+            background:
+              'linear-gradient(110deg, #8b5cf6 0%, #6366f1 48%, #22d3ee 100%)',
+            boxShadow:
+              'inset 0 1.5px 1px rgba(255,255,255,0.52), inset 0 -1px 3px rgba(0,0,0,0.22), 0 8px 26px -4px rgba(99,102,241,0.5)',
+          }}
+          className="relative w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-full border border-white/30 border-t-white/60 text-white text-sm font-semibold whitespace-nowrap overflow-hidden transition-all duration-200 hover:brightness-110 active:scale-[0.98]"
         >
           <span
             aria-hidden="true"
-            className="pointer-events-none absolute inset-x-3 top-0.5 h-2.5 rounded-full bg-gradient-to-b from-white/40 to-transparent"
+            className="pointer-events-none absolute inset-x-4 top-0.5 h-2 rounded-full bg-gradient-to-b from-white/45 to-transparent"
           />
-          <Plus className="w-4 h-4 shrink-0 relative z-10" />
+          <Sparkles className="w-4 h-4 shrink-0 relative z-10" />
           <span className="relative z-10">New Chat</span>
         </button>
 
         <div
           role="group"
           aria-label="Sidebar sections"
-          className="grid grid-cols-3 gap-1 p-1 rounded-2xl bg-white/[0.04] border border-white/[0.1]"
+          className="grid grid-cols-3 gap-1 p-1 rounded-full bg-white/[0.04] border border-white/[0.12]"
         >
           <button
             type="button"
             aria-pressed={sidebarTab === 'chats'}
             onClick={() => setSidebarTab('chats')}
-            className={`px-2 py-1.5 text-xs font-medium rounded-xl transition-all duration-300 whitespace-nowrap ${
+            className={`inline-flex items-center justify-center gap-1.5 px-2 py-1.5 text-[11px] font-medium rounded-full transition-all duration-300 whitespace-nowrap ${
               sidebarTab === 'chats'
                 ? 'liquid-glass-pill-active text-white'
-                : 'text-slate-400 hover:text-white hover:bg-white/[0.08]'
+                : 'text-slate-400 hover:text-white hover:bg-white/[0.06]'
             }`}
           >
-            Chats
+            <MessageSquare className="w-3.5 h-3.5 shrink-0" />
+            <span>Chats</span>
           </button>
           <button
             type="button"
             aria-pressed={sidebarTab === 'templates'}
             onClick={() => setSidebarTab('templates')}
-            className={`px-2 py-1.5 text-xs font-medium rounded-xl transition-all duration-300 whitespace-nowrap ${
+            className={`inline-flex items-center justify-center gap-1.5 px-2 py-1.5 text-[11px] font-medium rounded-full transition-all duration-300 whitespace-nowrap ${
               sidebarTab === 'templates'
                 ? 'liquid-glass-pill-active text-white'
-                : 'text-slate-400 hover:text-white hover:bg-white/[0.08]'
+                : 'text-slate-400 hover:text-white hover:bg-white/[0.06]'
             }`}
           >
-            Templates
+            <LayoutGrid className="w-3.5 h-3.5 shrink-0" />
+            <span>Templates</span>
           </button>
           <button
             type="button"
             aria-pressed={sidebarTab === 'controls'}
             onClick={() => setSidebarTab('controls')}
-            className={`px-2 py-1.5 text-xs font-medium rounded-xl transition-all duration-300 whitespace-nowrap ${
+            className={`inline-flex items-center justify-center gap-1.5 px-2 py-1.5 text-[11px] font-medium rounded-full transition-all duration-300 whitespace-nowrap ${
               sidebarTab === 'controls'
                 ? 'liquid-glass-pill-active text-white'
-                : 'text-slate-400 hover:text-white hover:bg-white/[0.08]'
+                : 'text-slate-400 hover:text-white hover:bg-white/[0.06]'
             }`}
           >
-            Controls
+            <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
+            <span>Controls</span>
           </button>
         </div>
       </div>
@@ -499,9 +616,17 @@ export function Sidebar({
               </div>
             )}
 
-            <div className="px-1 pt-1 flex items-center justify-between text-xs text-slate-400">
-              <span>Recent Chats</span>
-              <span className="font-mono tabular-nums">{filteredChats.length}</span>
+            <div className="px-1 pt-1 flex items-center justify-between text-xs text-slate-300">
+              <div className="flex items-center gap-2">
+                <span className="font-medium text-slate-300">Recent Chats</span>
+                <span
+                  aria-hidden="true"
+                  className="w-1.5 h-1.5 rounded-full bg-slate-300/80"
+                />
+              </div>
+              <span className="w-6 h-6 rounded-full liquid-glass-pill flex items-center justify-center text-[11px] font-mono tabular-nums text-slate-300">
+                {filteredChats.length}
+              </span>
             </div>
 
             {filteredChats.length === 0 ? (
@@ -540,10 +665,10 @@ export function Sidebar({
                                 }
                               : undefined
                           }
-                          className={`group rounded-xl px-2.5 py-1.5 transition-all duration-200 border ${
+                          className={`group transition-all duration-200 border ${
                             isActive
-                              ? 'bg-white/[0.1] border-white/[0.2] border-t-white/30 text-white shadow-[inset_0_1px_1px_rgba(255,255,255,0.18)]'
-                              : 'border-transparent text-slate-300 hover:bg-white/[0.06] hover:border-white/[0.1] hover:text-white'
+                              ? 'rounded-2xl px-3 py-2.5 bg-white/[0.08] border-white/[0.2] border-t-white/30 text-white shadow-[inset_0_1px_1px_rgba(255,255,255,0.18),0_8px_24px_rgba(0,0,0,0.32)]'
+                              : 'rounded-xl px-3 py-2 border-transparent text-slate-200 hover:bg-white/[0.06] hover:border-white/[0.1] hover:text-white'
                           }`}
                         >
                           {isEditing ? (
@@ -575,17 +700,29 @@ export function Sidebar({
                             </form>
                           ) : (
                             <div className="space-y-1">
-                              <div className="flex items-center gap-1.5">
+                              <div className="flex items-center gap-2">
                                 <button
                                   type="button"
                                   onClick={() => {
                                     onSelectChat(chat.id);
                                     onClose();
                                   }}
-                                  className="flex-1 min-w-0 flex items-center gap-2 text-left py-1 text-xs"
+                                  className="flex-1 min-w-0 flex items-center gap-2.5 text-left py-0.5 text-[13px]"
                                 >
-                                  <MessageSquare className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                                  <span className="truncate">{chat.title}</span>
+                                  <MessageSquare
+                                    className={`w-3.5 h-3.5 shrink-0 ${
+                                      isActive ? 'text-slate-200' : 'text-slate-400'
+                                    }`}
+                                  />
+                                  <span
+                                    className={
+                                      isActive
+                                        ? 'line-clamp-2 font-medium leading-snug text-white'
+                                        : 'truncate leading-snug text-slate-200'
+                                    }
+                                  >
+                                    {chat.title}
+                                  </span>
                                   {chatBookmarkCount > 0 && (
                                     <span
                                       title={`${chatBookmarkCount} bookmarked message${chatBookmarkCount === 1 ? '' : 's'}`}
@@ -599,11 +736,17 @@ export function Sidebar({
                                     </span>
                                   )}
                                 </button>
+                                {!isActive && !isTagPickerOpen && (chat.pinned || chatBookmarkCount > 0) && (
+                                  <span
+                                    aria-hidden="true"
+                                    className="w-1.5 h-1.5 rounded-full bg-slate-300/80 shrink-0 lg:group-hover:hidden"
+                                  />
+                                )}
                                 <div
                                   className={`flex items-center gap-0.5 transition-opacity shrink-0 ${
-                                    isTagPickerOpen
+                                    isActive || isTagPickerOpen
                                       ? 'opacity-100'
-                                      : 'opacity-90 lg:opacity-0 lg:group-hover:opacity-100 focus-within:opacity-100'
+                                      : 'opacity-80 lg:opacity-0 lg:group-hover:opacity-100 focus-within:opacity-100'
                                   }`}
                                 >
                                   <button
@@ -654,7 +797,7 @@ export function Sidebar({
                                   </button>
                                   <button
                                     type="button"
-                                    onClick={() => onDeleteChat(chat.id)}
+                                    onClick={() => setPendingDeleteChat(chat)}
                                     aria-label={`Delete '${chat.title}'`}
                                     className="p-1 rounded text-slate-400 hover:text-red-400 hover:bg-white/10"
                                   >
@@ -718,9 +861,10 @@ export function Sidebar({
                           type="button"
                           disabled={loadingMoreChats}
                           onClick={onLoadMoreChats}
-                          className="w-full py-1.5 px-3 rounded-full liquid-glass-pill text-[11px] font-medium text-slate-300 hover:text-white disabled:opacity-50"
+                          className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 px-3 rounded-full liquid-glass-pill text-[11px] font-medium text-slate-300 hover:text-white disabled:opacity-50"
                         >
-                          {loadingMoreChats ? 'Loading chats...' : 'Load older chats'}
+                          {loadingMoreChats && <Loader2 className="w-3 h-3 animate-spin" />}
+                          <span>{loadingMoreChats ? 'Loading chats...' : 'Load older chats'}</span>
                         </button>
                       )}
                     </>
@@ -755,6 +899,16 @@ export function Sidebar({
                 <span>Add</span>
               </button>
             </div>
+
+            {tplStatus && (
+              <div
+                role="status"
+                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-[11px] text-emerald-300"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                <span>{tplStatus}</span>
+              </div>
+            )}
 
             <div className="flex flex-wrap gap-1">
               {TEMPLATE_CATEGORIES.map((cat) => {
@@ -896,9 +1050,12 @@ export function Sidebar({
                 <button
                   type="submit"
                   disabled={!tplTitle.trim() || !tplContent.trim() || savingTpl}
-                  className="w-full py-1.5 rounded-xl liquid-drop-btn disabled:opacity-40 text-xs font-medium text-white"
+                  className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 rounded-xl liquid-drop-btn disabled:opacity-40 text-xs font-medium text-white"
                 >
-                  {savingTpl ? 'Saving...' : editingTemplateId ? 'Update Template' : 'Save Template'}
+                  {savingTpl && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  <span>
+                    {savingTpl ? 'Saving...' : editingTemplateId ? 'Update Template' : 'Save Template'}
+                  </span>
                 </button>
               </form>
             )}
@@ -947,7 +1104,7 @@ export function Sidebar({
                           </button>
                           <button
                             type="button"
-                            onClick={() => onDeleteTemplate(tpl.id)}
+                            onClick={() => setPendingDeleteTemplate(tpl)}
                             aria-label={`Delete template '${tpl.title}'`}
                             className="p-1 rounded text-slate-400 hover:text-red-400 hover:bg-white/10"
                           >
@@ -985,9 +1142,12 @@ export function Sidebar({
                     type="button"
                     disabled={loadingMoreTemplates}
                     onClick={onLoadMoreTemplates}
-                    className="w-full py-1.5 px-3 rounded-full liquid-glass-pill text-[11px] font-medium text-slate-300 hover:text-white disabled:opacity-50"
+                    className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 px-3 rounded-full liquid-glass-pill text-[11px] font-medium text-slate-300 hover:text-white disabled:opacity-50"
                   >
-                    {loadingMoreTemplates ? 'Loading templates...' : 'Load more templates'}
+                    {loadingMoreTemplates && <Loader2 className="w-3 h-3 animate-spin" />}
+                    <span>
+                      {loadingMoreTemplates ? 'Loading templates...' : 'Load more templates'}
+                    </span>
                   </button>
                 )}
               </div>
@@ -999,19 +1159,29 @@ export function Sidebar({
           <div className="space-y-4 py-1">
             {/* Intelligence Mode */}
             <div className="space-y-2">
-              <div className="flex items-center gap-1.5 text-xs font-medium text-slate-300">
-                <SlidersHorizontal className="w-3.5 h-3.5" style={{ color: 'var(--glass-accent)' }} />
-                <span>Intelligence Mode</span>
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-medium text-slate-300">
+                  <SlidersHorizontal className="w-3.5 h-3.5" style={{ color: 'var(--glass-accent)' }} />
+                  <span>Intelligence Mode</span>
+                </div>
+                {controlsPendingList.length > 0 && (
+                  <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-400/30 text-amber-200">
+                    Pending
+                  </span>
+                )}
               </div>
               <div className="grid grid-cols-2 gap-1.5">
                 {INTELLIGENCE_MODES.map((m) => {
-                  const active = intelligenceMode === m.value;
+                  const active = draftMode === m.value;
                   return (
                     <button
                       key={m.value}
                       type="button"
                       aria-pressed={active}
-                      onClick={() => onChangeIntelligenceMode(m.value)}
+                      onClick={() => {
+                        setDraftMode(m.value);
+                        setControlsStatus(null);
+                      }}
                       className={`text-left p-2.5 rounded-2xl transition-all duration-300 ${
                         active
                           ? 'liquid-glass-pill-active text-white'
@@ -1027,12 +1197,15 @@ export function Sidebar({
             </div>
 
             {/* Manual Model Picker */}
-            {intelligenceMode === 'manual' && (
+            {draftMode === 'manual' && (
               <label className="block space-y-1.5">
                 <span className="text-xs font-medium text-slate-300">Locked Model</span>
                 <select
-                  value={selectedModel}
-                  onChange={(e) => onChangeSelectedModel(e.target.value)}
+                  value={draftModel}
+                  onChange={(e) => {
+                    setDraftModel(e.target.value);
+                    setControlsStatus(null);
+                  }}
                   aria-label="Sidebar model selector"
                   className="w-full px-2.5 py-2 text-xs rounded-xl bg-[#0D1017] border border-white/[0.12] text-slate-100 focus:outline-none focus:border-white/30"
                 >
@@ -1046,20 +1219,20 @@ export function Sidebar({
             )}
 
             {/* Compare Models Selector */}
-            {intelligenceMode === 'compare' && (
+            {draftMode === 'compare' && (
               <div className="space-y-1.5">
                 <span className="text-xs font-medium text-slate-300">
-                  Compare Models ({compareModels.length}/3)
+                  Compare Models ({draftCompare.length}/3)
                 </span>
                 <div className="space-y-1.5">
                   {MODEL_CATALOG.map((m) => {
-                    const selected = compareModels.includes(m.id);
+                    const selected = draftCompare.includes(m.id);
                     return (
                       <button
                         key={m.id}
                         type="button"
                         aria-pressed={selected}
-                        onClick={() => onToggleCompareModel(m.id)}
+                        onClick={() => handleToggleDraftCompare(m.id)}
                         className={`w-full flex items-center justify-between gap-2 px-3 py-1.5 text-xs rounded-full transition-all duration-300 ${
                           selected
                             ? 'liquid-glass-pill-active text-white'
@@ -1074,6 +1247,54 @@ export function Sidebar({
                     );
                   })}
                 </div>
+              </div>
+            )}
+
+            {/* Pending Changes Confirmation Bar & Status inside Controls */}
+            {controlsPendingList.length > 0 && (
+              <div className="rounded-2xl border border-amber-400/25 bg-amber-500/[0.08] p-2.5 space-y-2">
+                <div className="flex items-center gap-1.5 text-[11px] font-medium text-amber-200">
+                  <Clock className="w-3.5 h-3.5 shrink-0" />
+                  <span>Confirm changes before applying</span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={applyingControls}
+                    onClick={() => {
+                      setDraftMode(intelligenceMode);
+                      setDraftModel(selectedModel);
+                      setDraftCompare(compareModels);
+                    }}
+                    className="flex-1 inline-flex items-center justify-center gap-1 py-1.5 px-2.5 rounded-full liquid-glass-pill text-[11px] font-medium text-slate-200 hover:text-white disabled:opacity-40"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    <span>Discard</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={applyingControls}
+                    onClick={() => setConfirmControlsOpen(true)}
+                    className="flex-1 inline-flex items-center justify-center gap-1 py-1.5 px-2.5 rounded-full liquid-drop-btn text-[11px] font-semibold text-white disabled:opacity-50"
+                  >
+                    {applyingControls ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <CheckCircle2 className="w-3 h-3" />
+                    )}
+                    <span>Confirm</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {controlsStatus && (
+              <div
+                role="status"
+                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-[11px] text-emerald-300"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                <span>{controlsStatus}</span>
               </div>
             )}
 
@@ -1119,148 +1340,64 @@ export function Sidebar({
         )}
       </div>
 
-      {/* Bottom Workspace Utilities & Account */}
-      <div className="shrink-0 p-3 border-t border-white/[0.1] space-y-1 bg-white/[0.02]">
-        <button
-          type="button"
-          onClick={() => {
-            onOpenBookmarks();
-            onClose();
-          }}
-          className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-xs font-medium text-slate-200 hover:text-white hover:bg-white/5 transition-colors"
-        >
-          <span className="flex items-center gap-2">
-            <Bookmark className="w-4 h-4" style={{ color: 'var(--glass-accent)' }} />
-            <span>Bookmarks & Tags</span>
-          </span>
-          <span className="font-mono tabular-nums text-slate-400">{bookmarkCount}</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => {
-            onOpenMemoryBank();
-            onClose();
-          }}
-          className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-xs font-medium text-slate-200 hover:text-white hover:bg-white/5 transition-colors"
-        >
-          <span className="flex items-center gap-2">
-            <Brain className="w-4 h-4 text-blue-400" />
-            <span>Memory Bank</span>
-          </span>
-          <span className="font-mono tabular-nums text-slate-400">{memoryCount}</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => {
-            onOpenChatSettings();
-            onClose();
-          }}
-          className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-xs font-medium text-slate-200 hover:text-white hover:bg-white/5 transition-colors"
-        >
-          <span className="flex items-center gap-2">
-            <Settings className="w-4 h-4 text-slate-300" />
-            <span>Chat Settings & Backup</span>
-          </span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => {
-            onOpenChatAnalytics();
-            onClose();
-          }}
-          className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-xs font-medium text-slate-200 hover:text-white hover:bg-white/5 transition-colors"
-        >
-          <span className="flex items-center gap-2">
-            <BarChart3 className="w-4 h-4 text-cyan-400" />
-            <span>Chat Analytics & Latency</span>
-          </span>
-          <span className="font-mono tabular-nums text-slate-400">
-            {totalMessageCount}
-          </span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => {
-            onOpenHealthModal();
-            onClose();
-          }}
-          className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-xs font-medium text-slate-200 hover:text-white hover:bg-white/5 transition-colors"
-        >
-          <span className="flex items-center gap-2">
-            <Activity className="w-4 h-4 text-emerald-400" />
-            <span>System Status / API Health</span>
-          </span>
-          {configuredKeysCount !== null && (
-            <span className="font-mono tabular-nums text-slate-400">
-              {configuredKeysCount}/6
-            </span>
-          )}
-        </button>
-
-        <PWAInstallButton variant="sidebar" />
-
-        <div className="pt-2 mt-1 border-t border-white/[0.1]">
-          {user ? (
-            <div className="flex items-center justify-between gap-2 px-2 py-1">
-              <div className="flex items-center gap-2.5 min-w-0">
-                {user.photoURL ? (
-                  <img
-                    src={user.photoURL}
-                    alt={user.displayName || 'User avatar'}
-                    referrerPolicy="no-referrer"
-                    className="w-7 h-7 rounded-full border border-white/20 shrink-0"
-                  />
-                ) : (
-                  <div className="w-7 h-7 rounded-full liquid-sparkle-emblem flex items-center justify-center text-xs font-semibold text-white shrink-0">
-                    {(user.displayName || user.email || 'U')[0].toUpperCase()}
-                  </div>
-                )}
-                <div className="min-w-0">
-                  <p className="text-xs font-medium text-white truncate">
-                    {user.displayName || 'Google User'}
-                  </p>
-                  <p className="text-[11px] text-slate-400 truncate">
-                    Firestore Synced
-                  </p>
+      {/* Bottom User Profile & Storage Status Footer */}
+      <div className="shrink-0 p-3 border-t border-white/[0.1] bg-white/[0.02]">
+        {user ? (
+          <div className="flex items-center justify-between gap-2 px-1.5 py-0.5">
+            <div className="flex items-center gap-2.5 min-w-0">
+              {user.photoURL ? (
+                <img
+                  src={user.photoURL}
+                  alt={user.displayName || 'User avatar'}
+                  referrerPolicy="no-referrer"
+                  className="w-7 h-7 rounded-full border border-white/20 shrink-0"
+                />
+              ) : (
+                <div className="w-7 h-7 rounded-full liquid-sparkle-emblem flex items-center justify-center text-xs font-semibold text-white shrink-0">
+                  {(user.displayName || user.email || 'U')[0].toUpperCase()}
                 </div>
-              </div>
-              <button
-                type="button"
-                onClick={onSignOut}
-                aria-label="Sign out"
-                className="p-1.5 rounded-xl text-slate-400 hover:text-white hover:bg-white/[0.1] shrink-0 transition-colors"
-              >
-                <LogOut className="w-4 h-4" />
-              </button>
-            </div>
-          ) : (
-            <div className="space-y-1.5">
-              <div className="px-2 flex items-center justify-between text-[11px] text-slate-400">
-                <span>Storage Mode</span>
-                <span className="text-slate-300">Local Fallback</span>
-              </div>
-              <button
-                type="button"
-                onClick={onGoogleSignIn}
-                className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-full liquid-glass-pill text-xs font-medium text-slate-100 whitespace-nowrap"
-              >
-                <LogIn className="w-3.5 h-3.5" style={{ color: 'var(--glass-accent)' }} />
-                <span>
-                  {firebaseReady ? 'Sign in with Google' : 'Connect Google Auth'}
-                </span>
-              </button>
-              {authMessage && (
-                <p className="px-2 text-[11px] text-amber-300 leading-snug">
-                  {authMessage}
-                </p>
               )}
+              <div className="min-w-0">
+                <p className="text-xs font-medium text-white truncate">
+                  {user.displayName || 'Google User'}
+                </p>
+                <p className="text-[11px] text-slate-400 truncate">
+                  Firestore Synced
+                </p>
+              </div>
             </div>
-          )}
-        </div>
+            <button
+              type="button"
+              onClick={onSignOut}
+              aria-label="Sign out"
+              className="p-1.5 rounded-xl text-slate-400 hover:text-white hover:bg-white/[0.1] shrink-0 transition-colors"
+            >
+              <LogOut className="w-4 h-4" />
+            </button>
+          </div>
+        ) : (
+          <div className="space-y-1.5">
+            <div className="px-2 flex items-center justify-between text-[11px] text-slate-400">
+              <span>Storage Mode</span>
+              <span className="text-slate-300">Local Fallback</span>
+            </div>
+            <button
+              type="button"
+              onClick={onGoogleSignIn}
+              className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-full liquid-glass-pill text-xs font-medium text-slate-100 whitespace-nowrap"
+            >
+              <LogIn className="w-3.5 h-3.5" style={{ color: 'var(--glass-accent)' }} />
+              <span>
+                {firebaseReady ? 'Sign in with Google' : 'Connect Google Auth'}
+              </span>
+            </button>
+            {authMessage && (
+              <p className="px-2 text-[11px] text-amber-300 leading-snug">
+                {authMessage}
+              </p>
+            )}
+          </div>
+        )}
       </div>
     </aside>
   );
@@ -1315,6 +1452,49 @@ export function Sidebar({
           {sidebarBody}
         </div>
       </div>
+      <ConfirmDialog
+        isOpen={pendingDeleteChat !== null}
+        title="Delete Conversation?"
+        description="This chat thread and all of its messages will be permanently deleted."
+        details={pendingDeleteChat ? [pendingDeleteChat.title] : undefined}
+        variant="danger"
+        confirmLabel="Delete Chat"
+        loadingLabel="Deleting..."
+        loading={deletingChat}
+        onConfirm={handleConfirmDeleteChat}
+        onCancel={() => setPendingDeleteChat(null)}
+      />
+
+      <ConfirmDialog
+        isOpen={pendingDeleteTemplate !== null}
+        title="Delete Prompt Template?"
+        description="This saved prompt template will be permanently removed."
+        details={
+          pendingDeleteTemplate
+            ? [
+                `${pendingDeleteTemplate.title} (${pendingDeleteTemplate.category})`,
+              ]
+            : undefined
+        }
+        variant="danger"
+        confirmLabel="Delete Template"
+        loadingLabel="Deleting..."
+        loading={deletingTemplate}
+        onConfirm={handleConfirmDeleteTemplate}
+        onCancel={() => setPendingDeleteTemplate(null)}
+      />
+
+      <ConfirmDialog
+        isOpen={confirmControlsOpen}
+        title="Confirm Routing Changes"
+        description="Apply the following model routing changes to your active workspace?"
+        details={controlsPendingList}
+        confirmLabel="Confirm & Apply"
+        loadingLabel="Applying..."
+        loading={applyingControls}
+        onConfirm={handleApplyConfirmedControls}
+        onCancel={() => setConfirmControlsOpen(false)}
+      />
     </>
   );
 }

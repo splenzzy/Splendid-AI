@@ -279,6 +279,34 @@ export function detectPromptIntent(input, hasAttachment = false) {
 }
 
 /**
+ * Sanitizes an AI-refined image generation prompt so wrapper quotes, markdown fences,
+ * or label prefixes are stripped and short/empty outputs cleanly fall back to the raw prompt.
+ */
+export function sanitizeRefinedImagePrompt(refinedText, fallbackPrompt) {
+  const fallback = String(fallbackPrompt || '').trim().slice(0, 500);
+  if (typeof refinedText !== 'string') return fallback;
+
+  let cleaned = refinedText
+    .replace(/```[\s\S]*?```/g, (block) => block.replace(/```[a-z]*\n?|```/gi, ' '))
+    .replace(/^(?:refined\s+prompt|enhanced\s+prompt|image\s+prompt|final\s+prompt|prompt)\s*[:\-–]\s*/i, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (
+    (cleaned.startsWith('"') && cleaned.endsWith('"')) ||
+    (cleaned.startsWith("'") && cleaned.endsWith("'"))
+  ) {
+    cleaned = cleaned.slice(1, -1).trim();
+  }
+
+  cleaned = cleaned.slice(0, 500).trim();
+  if (cleaned.length < 3) {
+    return fallback;
+  }
+  return cleaned;
+}
+
+/**
  * Formats global user-defined Custom Instructions / persona into a clean system prompt block.
  */
 export function formatCustomInstructionsForPrompt(customInstructions) {

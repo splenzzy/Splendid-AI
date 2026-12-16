@@ -13,6 +13,7 @@ import {
   needsWebSearch,
   parseSlashCommand,
   PERSONA_PRESETS,
+  sanitizeRefinedImagePrompt,
   shouldClassifyWebSearchWithAI,
   withAbortTimeout,
 } from './routing.js';
@@ -166,4 +167,24 @@ test('buildFollowUpSuggestions returns 3 tailored suggestions across response ty
   });
   assert.equal(imageFollowUps.length, 3);
   assert.ok(imageFollowUps.every((item) => item.length > 5 && item.length <= 80));
+});
+
+test('sanitizeRefinedImagePrompt strips labels/quotes and preserves fallback on empty values', () => {
+  assert.equal(
+    sanitizeRefinedImagePrompt(
+      'Refined prompt: "A serene mossy forest temple at golden hour, volumetric sunbeams, 35mm lens"',
+      'forest temple'
+    ),
+    'A serene mossy forest temple at golden hour, volumetric sunbeams, 35mm lens'
+  );
+  assert.equal(
+    sanitizeRefinedImagePrompt('   \n  ', 'minimalist brutalist studio'),
+    'minimalist brutalist studio'
+  );
+  assert.equal(
+    sanitizeRefinedImagePrompt(null, 'cat in space'),
+    'cat in space'
+  );
+  const longText = 'detailed lighting '.repeat(40);
+  assert.ok(sanitizeRefinedImagePrompt(longText, 'fallback').length <= 500);
 });

@@ -1,5 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Brain, Code2, Globe, Image as ImageIcon, Layers } from 'lucide-react';
+import {
+  AlertCircle,
+  Brain,
+  CheckCircle2,
+  Code2,
+  Globe,
+  Image as ImageIcon,
+  Layers,
+  Loader2,
+} from 'lucide-react';
 import { MotionConfig } from 'motion/react';
 import {
   buildFollowUpSuggestions,
@@ -10,13 +19,9 @@ import {
 import { AmbientBackground } from './components/AmbientBackground';
 import { AppLogo } from './components/AppLogo';
 import { ArtifactDrawer } from './components/ArtifactDrawer';
-import { BookmarksDrawer } from './components/BookmarksDrawer';
-import { ChatAnalyticsModal } from './components/ChatAnalyticsModal';
-import { ChatSettingsModal } from './components/ChatSettingsModal';
+import { ChatSettingsModal, type SettingsTabId } from './components/ChatSettingsModal';
 import { Composer } from './components/Composer';
 import { Header } from './components/Header';
-import { HealthModal } from './components/HealthModal';
-import { MemoryDrawer } from './components/MemoryDrawer';
 import { MessageBubble } from './components/MessageBubble';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { Sidebar } from './components/Sidebar';
@@ -240,13 +245,15 @@ export default function App() {
   const [hasComposerDraft, setHasComposerDraft] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [desktopSidebarOpen, setDesktopSidebarOpen] = useState(true);
-  const [memoryDrawerOpen, setMemoryDrawerOpen] = useState(false);
-  const [bookmarksDrawerOpen, setBookmarksDrawerOpen] = useState(false);
   const [chatSettingsOpen, setChatSettingsOpen] = useState(false);
-  const [chatAnalyticsOpen, setChatAnalyticsOpen] = useState(false);
-  const [healthModalOpen, setHealthModalOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTabId>('general');
   const [activeArtifact, setActiveArtifact] = useState<CodeArtifact | null>(null);
   const [draftInsert, setDraftInsert] = useState<{ text: string; nonce: number } | null>(null);
+
+  const openSettingsTab = useCallback((tab: SettingsTabId = 'general') => {
+    setSettingsTab(tab);
+    setChatSettingsOpen(true);
+  }, []);
 
   const [healthStatus, setHealthStatus] = useState<HealthStatus | null>(null);
   const [healthLoading, setHealthLoading] = useState(false);
@@ -256,7 +263,11 @@ export default function App() {
   const [streamingMessageId, setStreamingMessageId] = useState<string | null>(null);
   const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
   const [thinkingSteps, setThinkingSteps] = useState<string[]>([]);
-  const [memoryToast, setMemoryToast] = useState<string | null>(null);
+  const [statusToast, setStatusToast] = useState<{
+    id: number;
+    state: 'loading' | 'confirmed' | 'error';
+    message: string;
+  } | null>(null);
   const [showJumpToLatest, setShowJumpToLatest] = useState(false);
 
   const [chatsCursor, setChatsCursor] = useState<PageCursor>(null);
@@ -287,6 +298,7 @@ export default function App() {
   const migratedUidRef = useRef<string | null>(null);
   const preResearcherModeRef = useRef<IntelligenceMode | null>(null);
   const pendingScrollMessageIdRef = useRef<string | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
 
   const handleMainScroll = () => {
     const el = scrollContainerRef.current;
@@ -499,9 +511,9 @@ export default function App() {
     };
   }, [authReady, user?.uid, activeChatId]);
 
-  // Fetch paginated bookmarks on-demand via collectionGroup only when BookmarksDrawer opens
+  // Fetch paginated bookmarks on-demand via collectionGroup only when Bookmarks tab opens in Settings
   useEffect(() => {
-    if (!bookmarksDrawerOpen || !authReady || !user?.uid) return;
+    if (!(chatSettingsOpen && settingsTab === 'bookmarks') || !authReady || !user?.uid) return;
     let cancelled = false;
     setLoadingBookmarks(true);
     void fetchBookmarkedMessagesPage(user.uid)
@@ -527,7 +539,7 @@ export default function App() {
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bookmarksDrawerOpen, authReady, user?.uid]);
+  }, [chatSettingsOpen, settingsTab, authReady, user?.uid]);
 
   const fetchHealth = useCallback(async () => {
     setHealthLoading(true);
@@ -714,12 +726,30 @@ export default function App() {
     };
   }, []);
 
-  const showMemorySavedToast = useCallback((count: number) => {
-    setMemoryToast(count > 1 ? `${count} memories saved` : 'Memory saved');
-    setTimeout(() => {
-      setMemoryToast(null);
-    }, 3200);
-  }, []);
+  const showStatusToast = useCallback(
+    (state: 'loading' | 'confirmed' | 'error', message: string) => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+        toastTimerRef.current = null;
+      }
+      const id = Date.now();
+      setStatusToast({ id, state, message });
+      if (state !== 'loading') {
+        toastTimerRef.current = window.setTimeout(() => {
+          setStatusToast((prev) => (prev?.id === id ? null : prev));
+          toastTimerRef.current = null;
+        }, 3200);
+      }
+    },
+    []
+  );
+
+  const showMemorySavedToast = useCallback(
+    (count: number) => {
+      showStatusToast('confirmed', count > 1 ? `${count} memories saved` : 'Memory saved');
+    },
+    [showStatusToast]
+  );
 
   const handleGoogleSignIn = async () => {
     setAuthMessage(null);
@@ -1425,12 +1455,17 @@ export default function App() {
   }, []);
 
   const handleActiveBookmarkToggle = useCallback(
-    (msgId: string) => {
-      if (activeChat?.id) {
-        void handleToggleMessageBookmark(activeChat.id, msgId);
-      }
+    async (msgId: string) => {
+      if (!activeChat?.id) return;
+      const targetMsg = activeChat.messages.find((m) => m.id === msgId);
+      const wasBookmarked = Boolean(targetMsg?.bookmarked);
+      await handleToggleMessageBookmark(activeChat.id, msgId);
+      showStatusToast(
+        'confirmed',
+        wasBookmarked ? 'Bookmark removed' : 'Message bookmarked'
+      );
     },
-    [activeChat?.id, handleToggleMessageBookmark]
+    [activeChat?.id, activeChat?.messages, handleToggleMessageBookmark, showStatusToast]
   );
 
   const handleActiveTagsUpdate = useCallback(
@@ -1721,18 +1756,10 @@ export default function App() {
         onChangeSelectedModel={setSelectedModel}
         compareModels={compareModels}
         onToggleCompareModel={handleToggleCompareModel}
+        onChangeCompareModels={setCompareModels}
+        onNotifyStatus={showStatusToast}
         customInstructions={customInstructions}
-        memoryCount={memories.length}
-        bookmarkCount={bookmarkCount}
-        onOpenBookmarks={() => setBookmarksDrawerOpen(true)}
-        onOpenMemoryBank={() => setMemoryDrawerOpen(true)}
-        onOpenChatSettings={() => setChatSettingsOpen(true)}
-        onOpenChatAnalytics={() => setChatAnalyticsOpen(true)}
-        onOpenHealthModal={() => {
-          setHealthModalOpen(true);
-          fetchHealth();
-        }}
-        healthStatus={healthStatus}
+        onOpenChatSettings={() => openSettingsTab('general')}
         user={user}
         firebaseReady={firebaseReady}
         onGoogleSignIn={handleGoogleSignIn}
@@ -1750,19 +1777,34 @@ export default function App() {
           desktopSidebarOpen={desktopSidebarOpen}
           onToggleDesktopSidebar={() => setDesktopSidebarOpen((prev) => !prev)}
           onOpenMobileSidebar={() => setSidebarOpen(true)}
-          onOpenChatSettings={() => setChatSettingsOpen(true)}
-          onOpenChatAnalytics={() => setChatAnalyticsOpen(true)}
+          onOpenChatSettings={() => openSettingsTab('general')}
+          onOpenChatAnalytics={() => openSettingsTab('analytics')}
         />
 
-        {/* Subtle Memory Saved Toast */}
-        {memoryToast && (
+        {/* Workspace Status & Confirmation Toast */}
+        {statusToast && (
           <div
             role="status"
             aria-live="polite"
-            className="pointer-events-none fixed top-14 right-4 sm:right-6 z-30 flex items-center gap-2 px-3.5 py-2 rounded-full liquid-glass-pill text-xs font-medium text-zinc-100"
+            className={`pointer-events-none fixed top-14 right-4 sm:right-6 z-30 flex items-center gap-2 px-3.5 py-2 rounded-full liquid-glass-pill text-xs font-medium ${
+              statusToast.state === 'error'
+                ? 'border-rose-400/35 text-rose-200'
+                : statusToast.state === 'confirmed'
+                ? 'border-emerald-400/35 text-emerald-100'
+                : 'text-zinc-100'
+            }`}
           >
-            <Brain className="w-3.5 h-3.5" style={{ color: 'var(--glass-accent)' }} />
-            <span>{memoryToast}</span>
+            {statusToast.state === 'loading' ? (
+              <Loader2
+                className="w-3.5 h-3.5 animate-spin shrink-0"
+                style={{ color: 'var(--glass-accent)' }}
+              />
+            ) : statusToast.state === 'confirmed' ? (
+              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+            ) : (
+              <AlertCircle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+            )}
+            <span>{statusToast.message}</span>
           </div>
         )}
 
@@ -1866,6 +1908,7 @@ export default function App() {
                   isLatestAssistant={
                     msg.role === 'assistant' && idx === activeChat.messages.length - 1
                   }
+                  hasSubsequentMessages={idx < activeChat.messages.length - 1}
                   isHighlighted={highlightedMessageId === msg.id}
                   isSpeaking={speakingMessageId === msg.id}
                   isStreaming={streamingMessageId === msg.id}
@@ -1899,7 +1942,7 @@ export default function App() {
           customInstructionsActive={Boolean(
             customInstructions.enabled && customInstructions.content.trim()
           )}
-          onOpenChatSettings={() => setChatSettingsOpen(true)}
+          onOpenChatSettings={() => openSettingsTab('general')}
           draftInsert={draftInsert}
           onDraftChange={setHasComposerDraft}
         />
@@ -1910,10 +1953,32 @@ export default function App() {
         onClose={() => setActiveArtifact(null)}
       />
 
-      <BookmarksDrawer
-        isOpen={bookmarksDrawerOpen}
-        onClose={() => setBookmarksDrawerOpen(false)}
+      <ChatSettingsModal
+        isOpen={chatSettingsOpen}
+        onClose={() => setChatSettingsOpen(false)}
+        activeTab={settingsTab}
+        onTabChange={setSettingsTab}
         chats={chats}
+        activeChatId={activeChatId}
+        chatCount={chats.length}
+        memoryCount={memories.length}
+        bookmarkCount={bookmarkCount}
+        templateCount={templates.length}
+        intelligenceMode={intelligenceMode}
+        onChangeIntelligenceMode={handleManualModeChange}
+        selectedModel={selectedModel}
+        onChangeSelectedModel={setSelectedModel}
+        compareModels={compareModels}
+        onToggleCompareModel={handleToggleCompareModel}
+        onChangeCompareModels={setCompareModels}
+        customInstructions={customInstructions}
+        onSaveCustomInstructions={handleSaveCustomInstructions}
+        glassAccent={glassAccent}
+        onChangeGlassAccent={setGlassAccent}
+        onExportFullBackup={handleExportFullBackup}
+        onExportChatsOnly={handleExportChatsOnly}
+        onImportBackupFile={handleImportBackupFile}
+        onNotifyStatus={showStatusToast}
         remoteBookmarks={remoteBookmarks}
         hasMoreBookmarks={hasMoreBookmarks}
         loadingBookmarks={loadingBookmarks}
@@ -1921,11 +1986,6 @@ export default function App() {
         onJumpToMessage={handleJumpToMessage}
         onToggleMessageBookmark={handleToggleMessageBookmark}
         onUpdateMessageTags={handleUpdateMessageTags}
-      />
-
-      <MemoryDrawer
-        isOpen={memoryDrawerOpen}
-        onClose={() => setMemoryDrawerOpen(false)}
         memories={memories}
         hasMoreMemories={hasMoreMemories}
         loadingMoreMemories={loadingMoreMemories}
@@ -1935,43 +1995,10 @@ export default function App() {
         onDeleteMemory={handleDeleteMemory}
         onExportMemories={handleExportMemories}
         onImportMemoriesFile={handleImportMemoriesFile}
-      />
-
-      <ChatSettingsModal
-        isOpen={chatSettingsOpen}
-        onClose={() => setChatSettingsOpen(false)}
-        chatCount={chats.length}
-        memoryCount={memories.length}
-        templateCount={templates.length}
-        intelligenceMode={intelligenceMode}
-        onChangeIntelligenceMode={handleManualModeChange}
-        selectedModel={selectedModel}
-        onChangeSelectedModel={setSelectedModel}
-        compareModels={compareModels}
-        onToggleCompareModel={handleToggleCompareModel}
-        customInstructions={customInstructions}
-        onSaveCustomInstructions={handleSaveCustomInstructions}
-        glassAccent={glassAccent}
-        onChangeGlassAccent={setGlassAccent}
-        onExportFullBackup={handleExportFullBackup}
-        onExportChatsOnly={handleExportChatsOnly}
-        onImportBackupFile={handleImportBackupFile}
-      />
-
-      <HealthModal
-        isOpen={healthModalOpen}
-        onClose={() => setHealthModalOpen(false)}
         health={healthStatus}
-        loading={healthLoading}
-        error={healthError}
-        onRefresh={fetchHealth}
-      />
-
-      <ChatAnalyticsModal
-        isOpen={chatAnalyticsOpen}
-        onClose={() => setChatAnalyticsOpen(false)}
-        chats={chats}
-        activeChatId={activeChatId}
+        healthLoading={healthLoading}
+        healthError={healthError}
+        onRefreshHealth={fetchHealth}
       />
       </div>
     </MotionConfig>
