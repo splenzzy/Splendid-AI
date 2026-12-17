@@ -1,13 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
-  Brain,
+  BarChart3,
   CheckCircle2,
   Code2,
-  Globe,
-  Image as ImageIcon,
-  Layers,
   Loader2,
+  Search,
+  Sparkles,
 } from 'lucide-react';
 import { MotionConfig } from 'motion/react';
 import {
@@ -114,24 +113,32 @@ interface AuthUser {
 
 const STARTER_PROMPTS = [
   {
-    title: 'Architecture & Code Review',
+    title: 'Code Review',
+    preview: 'Write a clean TypeScript rate limiter',
     prompt: 'Write a clean TypeScript rate limiter using the token bucket algorithm with unit tests.',
     icon: Code2,
+    accent: '#22d3ee',
   },
   {
-    title: 'Live Web Briefing',
-    prompt: 'What are the latest major AI model releases and benchmarks this week?',
-    icon: Globe,
+    title: 'Image Gen',
+    preview: 'Create cinematic Liquid Glass artwork',
+    prompt: 'Create cinematic Liquid Glass artwork featuring an architectural minimalist studio at dusk with warm interior tungsten light',
+    icon: Sparkles,
+    accent: '#67e8f9',
   },
   {
-    title: 'Multi-Model Council',
-    prompt: 'Compare PostgreSQL vs Firestore for a multi-tenant SaaS analytics product.',
-    icon: Layers,
+    title: 'Deep Research',
+    preview: 'Analyze multi-model LLM latency',
+    prompt: 'Analyze the latest multi-model LLM latency benchmarks and major AI releases this week.',
+    icon: Search,
+    accent: '#a78bfa',
   },
   {
-    title: 'Generate Concept Art',
-    prompt: 'Create an image of a minimalist architectural brutalist studio at night with warm interior tungsten light',
-    icon: ImageIcon,
+    title: 'Data Analysis',
+    preview: 'Process CSV and JSON data',
+    prompt: 'Explain best practices to process CSV and JSON data structures in TypeScript with statistical summaries and insights.',
+    icon: BarChart3,
+    accent: '#818cf8',
   },
 ];
 
@@ -1812,7 +1819,7 @@ export default function App() {
         <main
           ref={scrollContainerRef as React.RefObject<HTMLDivElement>}
           onScroll={handleMainScroll}
-          className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 sm:px-6 lg:px-8 py-6 relative"
+          className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 sm:px-6 lg:px-8 pt-5 pb-3 relative"
         >
           {showJumpToLatest && (
             <button
@@ -1838,49 +1845,63 @@ export default function App() {
               <div className="h-28 w-full rounded-2xl bg-white/[0.04]" />
             </div>
           ) : !activeChat || activeChat.messages.length === 0 ? (
-            <div className="min-h-full max-w-2xl mx-auto flex flex-col justify-center items-center text-center py-6 space-y-8">
-              <div className="space-y-4 flex flex-col items-center">
+            <div className="min-h-full max-w-3xl mx-auto flex flex-col justify-between items-center text-center pt-2 pb-1 relative">
+              {/* Subtle Ambient Radial Violet / Cyan Glow Behind Hero */}
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute top-[18%] left-1/2 -translate-x-1/2 -translate-y-1/4 w-[360px] h-[360px] sm:w-[500px] sm:h-[440px] rounded-full blur-3xl opacity-85"
+                style={{
+                  background:
+                    'radial-gradient(circle, rgba(139, 92, 246, 0.22) 0%, rgba(34, 211, 238, 0.14) 44%, transparent 72%)',
+                }}
+              />
+
+              <div className="relative z-10 flex-1 flex flex-col justify-center items-center py-6 space-y-5">
                 <AppLogo
                   size="hero"
                   rounded="2xl"
                   animateLook={!isSending && !hasComposerDraft && (!activeChat || activeChat.messages.length === 0)}
                 />
-                <h2 className="text-3xl sm:text-4xl font-semibold tracking-tight font-display text-white text-balance">
-                  What can we build or research today?
-                </h2>
-                <p className="text-sm sm:text-base text-zinc-400 max-w-lg leading-relaxed">
-                  Multi-model routing across Gemini, Groq, OpenRouter, and Cloudflare with live web search and persistent memory.
-                </p>
+                <div className="space-y-3 flex flex-col items-center">
+                  <h2 className="text-3xl sm:text-4xl font-semibold tracking-tight font-display text-white text-balance leading-[1.15] max-w-md sm:max-w-xl">
+                    What can we build or research today?
+                  </h2>
+                  <p className="text-sm sm:text-base text-zinc-400 max-w-md sm:max-w-lg leading-relaxed">
+                    Multi-model routing across Gemini, Groq, OpenRouter, and Cloudflare with live web search and persistent memory.
+                  </p>
+                </div>
               </div>
 
-              <div className="w-full grid grid-cols-1 sm:grid-cols-2 gap-3 text-left">
-                {STARTER_PROMPTS.map((item) => {
-                  const Icon = item.icon;
-                  return (
-                    <button
-                      key={item.title}
-                      type="button"
-                      onClick={() =>
-                        handleSend({
-                          prompt: item.prompt,
-                          attachments: [],
-                        })
-                      }
-                      className="group rounded-2xl liquid-glass-pill px-4 py-3.5 space-y-1.5 text-left"
-                    >
-                      <div className="flex items-center gap-2 text-xs font-semibold text-zinc-100 group-hover:text-white">
-                        <Icon
-                          className="w-4 h-4 shrink-0 transition-transform duration-300 group-hover:scale-110"
-                          style={{ color: 'var(--glass-accent)' }}
-                        />
-                        <span>{item.title}</span>
-                      </div>
-                      <p className="text-xs text-zinc-400 line-clamp-2 leading-relaxed">
-                        {item.prompt}
-                      </p>
-                    </button>
-                  );
-                })}
+              <div className="relative z-10 w-full pt-3 text-left">
+                <div className="flex overflow-x-auto no-scrollbar gap-3 pb-1 snap-x">
+                  {STARTER_PROMPTS.map((item) => {
+                    const Icon = item.icon;
+                    return (
+                      <button
+                        key={item.title}
+                        type="button"
+                        onClick={() =>
+                          handleSend({
+                            prompt: item.prompt,
+                            attachments: [],
+                          })
+                        }
+                        className="group min-w-[162px] w-[162px] sm:flex-1 sm:min-w-[172px] shrink-0 snap-start rounded-2xl liquid-glass hover:border-white/25 hover:bg-white/[0.08] transition-all duration-200 px-3.5 py-2.5 space-y-1 text-left"
+                      >
+                        <div className="flex items-center gap-2 text-xs font-semibold text-zinc-100 group-hover:text-white whitespace-nowrap">
+                          <Icon
+                            className="w-3.5 h-3.5 shrink-0 transition-transform duration-300 group-hover:scale-110"
+                            style={{ color: item.accent }}
+                          />
+                          <span className="truncate">{item.title}</span>
+                        </div>
+                        <p className="text-[11px] text-zinc-400 line-clamp-2 leading-snug">
+                          {item.preview}
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             </div>
           ) : (

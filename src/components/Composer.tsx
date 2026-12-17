@@ -428,7 +428,7 @@ export function Composer({
         )}
 
         {/* Floating Liquid Glass Composer Dock */}
-        <div className="rounded-3xl liquid-glass focus-within:border-white/30 focus-within:ring-2 focus-within:ring-white/15 transition-all duration-300 px-4 py-3 space-y-2">
+        <div className="rounded-3xl liquid-glass-dock focus-within:border-white/30 focus-within:ring-2 focus-within:ring-white/15 transition-all duration-300 px-4 pt-3.5 pb-3 space-y-2.5">
           <textarea
             ref={textareaRef}
             rows={1}
@@ -446,10 +446,10 @@ export function Composer({
                 : 'Message SPLENDID AI — ask anything or describe an image...'
             }
             aria-label="Message prompt"
-            className="w-full bg-transparent resize-none px-1 py-1 text-[15px] leading-relaxed text-zinc-100 placeholder:text-zinc-500 focus:outline-none max-h-36 overflow-y-auto"
+            className="w-full bg-transparent resize-none px-1 py-1 text-[15px] leading-relaxed text-zinc-100 placeholder:text-zinc-400/90 focus:outline-none max-h-36 overflow-y-auto"
           />
 
-          <div className="flex items-center justify-between gap-2 pt-1">
+          <div className="flex items-center justify-between gap-2 pt-0.5">
             <div className="flex flex-wrap items-center gap-1.5 min-w-0">
               <input
                 ref={fileInputRef}
@@ -496,19 +496,19 @@ export function Composer({
                   aria-haspopup="menu"
                   aria-expanded={personaMenuOpen}
                   aria-label={`Persona: ${activePersona.label}`}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-medium whitespace-nowrap shrink-0 min-h-[30px] ${
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-medium whitespace-nowrap shrink-0 min-h-[34px] ${
                     persona !== 'general'
                       ? 'liquid-glass-pill-active text-white'
-                      : 'liquid-glass-pill text-zinc-200 hover:text-white'
+                      : 'liquid-glass-pill text-zinc-100 hover:text-white'
                   }`}
                 >
                   <ActivePersonaIcon
-                    className="w-3 h-3 shrink-0"
-                    style={{ color: 'var(--glass-accent)' }}
+                    className="w-3.5 h-3.5 shrink-0"
+                    style={{ color: 'var(--glass-accent-soft)' }}
                   />
                   <span>{activePersona.shortLabel}</span>
                   <ChevronDown
-                    className={`w-3 h-3 text-zinc-400 transition-transform duration-300 ${
+                    className={`w-3.5 h-3.5 text-zinc-400 transition-transform duration-300 ${
                       personaMenuOpen ? 'rotate-180' : ''
                     }`}
                   />
@@ -574,7 +574,7 @@ export function Composer({
                 type="button"
                 onClick={onOpenChatSettings}
                 aria-label="Model and custom instructions settings"
-                className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1 rounded-full liquid-glass-pill text-[11px] font-medium text-zinc-200 hover:text-white whitespace-nowrap shrink-0 min-h-[30px]"
+                className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1 rounded-full liquid-glass-pill text-[11px] font-medium text-zinc-200 hover:text-white whitespace-nowrap shrink-0 min-h-[34px]"
               >
                 <SlidersHorizontal
                   className="w-3 h-3 shrink-0"
@@ -609,7 +609,7 @@ export function Composer({
                 type="button"
                 onClick={onStopGenerating}
                 aria-label="Stop generating"
-                className="w-9 h-9 rounded-full liquid-glass-pill text-white flex items-center justify-center shrink-0"
+                className="w-10 h-10 rounded-full liquid-glass-pill text-white flex items-center justify-center shrink-0"
               >
                 <Square className="w-3.5 h-3.5 fill-current" />
               </button>
@@ -618,13 +618,13 @@ export function Composer({
                 type="submit"
                 disabled={isSending || (!prompt.trim() && attachments.length === 0)}
                 aria-label={isImageInput ? 'Generate image' : 'Send message'}
-                className="w-9 h-9 rounded-full liquid-drop-btn text-white disabled:opacity-25 disabled:pointer-events-none flex items-center justify-center shrink-0 overflow-hidden"
+                className="w-10 h-10 rounded-full liquid-send-btn text-white disabled:opacity-55 disabled:pointer-events-none flex items-center justify-center shrink-0 overflow-hidden"
               >
                 <span
                   aria-hidden="true"
                   className="pointer-events-none absolute inset-x-1.5 top-0.5 h-3 rounded-full bg-gradient-to-b from-white/50 to-transparent"
                 />
-                <ArrowUp className="w-4 h-4 stroke-[2.3] relative z-10 drop-shadow-xs" />
+                <ArrowUp className="w-4.5 h-4.5 stroke-[2.3] relative z-10 drop-shadow-xs" />
               </button>
             )}
           </div>

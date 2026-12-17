@@ -45,18 +45,26 @@ export function AppLogo({
         data-welcome-logo-animating={animateLook ? 'true' : 'false'}
         style={{ perspective: '720px' }}
       >
-        {/* Ambient Accent Glow */}
+        {/* Subtle Radial Violet / Cyan Ambient Aura */}
         <span
           aria-hidden="true"
-          className={`absolute -inset-2 rounded-3xl blur-2xl transition-opacity duration-500 ${
-            animateLook ? 'welcome-logo-halo opacity-75' : 'opacity-50'
+          className={`pointer-events-none absolute -inset-12 rounded-full blur-3xl transition-opacity duration-500 ${
+            animateLook ? 'welcome-logo-halo opacity-85' : 'opacity-65'
           }`}
+          style={{
+            background:
+              'radial-gradient(circle, rgba(139, 92, 246, 0.34) 0%, rgba(34, 211, 238, 0.24) 45%, transparent 72%)',
+          }}
+        />
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute -inset-3 rounded-3xl blur-xl opacity-55"
           style={{ background: 'var(--glass-sparkle-gradient)' }}
         />
 
         {/* Animated 3D Head-Turn Container */}
         <div
-          className={`relative ${sizeClass} ${roundedClass} overflow-hidden border border-white/25 border-t-white/45 bg-[#11182a] shadow-[inset_0_1px_1.5px_rgba(255,255,255,0.35),0_18px_40px_rgba(0,0,0,0.65)] ${
+          className={`relative ${sizeClass} ${roundedClass} overflow-hidden border border-white/25 border-t-white/50 bg-white/[0.06] backdrop-blur-xl shadow-[inset_0_1px_1.5px_rgba(255,255,255,0.42),0_18px_42px_rgba(0,0,0,0.62)] ${
             animateLook ? 'welcome-logo-look-3d' : ''
           }`}
         >
@@ -64,7 +72,7 @@ export function AppLogo({
             src={APP_LOGO_SRC}
             alt="SPLENDID AI logo"
             draggable={false}
-            className="w-full h-full object-cover scale-[1.1] select-none pointer-events-none"
+            className="w-full h-full object-cover scale-[1.08] select-none pointer-events-none"
           />
 
           {/* Subtle Specular Visor Sheen */}
@@ -76,7 +84,7 @@ export function AppLogo({
           />
           <span
             aria-hidden="true"
-            className="pointer-events-none absolute inset-x-1.5 top-0.5 h-3 rounded-full bg-gradient-to-b from-white/30 to-transparent"
+            className="pointer-events-none absolute inset-x-2 top-0.5 h-3 rounded-full bg-gradient-to-b from-white/35 to-transparent"
           />
         </div>
       </div>
