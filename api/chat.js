@@ -16,8 +16,8 @@ import {
   withAbortTimeout,
 } from './_lib/routing.js';
 
-const COUNCIL_MODEL_TIMEOUT_MS = 5200;
-const SERVER_SOFT_BUDGET_MS = Number(process.env.CHAT_BUDGET_MS) || 24000;
+const COUNCIL_MODEL_TIMEOUT_MS = 16000;
+const SERVER_SOFT_BUDGET_MS = Number(process.env.CHAT_BUDGET_MS) || 40000;
 
 function getRemainingBudgetMs(startedAt, floorMs = 0) {
   return Math.max(floorMs, SERVER_SOFT_BUDGET_MS - (Date.now() - startedAt));
@@ -323,7 +323,7 @@ async function generateWithGeminiFallback(
     if (subController && signal) {
       signal.addEventListener('abort', onParentAbort, { once: true });
     }
-    const subTimer = subController ? setTimeout(() => subController.abort(), 5000) : null;
+    const subTimer = subController ? setTimeout(() => subController.abort(), 9500) : null;
     const effectiveSignal = subController ? subController.signal : signal;
 
     try {
@@ -1169,7 +1169,7 @@ export default async function handler(req, res) {
         }
         const meta = getModelMeta(candidateId);
         const isFreeOpenRouter = candidateId.includes(':free') || candidateId === 'openrouter/free';
-        const attemptTimeoutMs = Math.min(isFreeOpenRouter ? 5500 : 8500, remaining);
+        const attemptTimeoutMs = Math.min(isFreeOpenRouter ? 8500 : 16000, remaining);
 
         try {
           const result = await withAbortTimeout(
@@ -1218,19 +1218,25 @@ export default async function handler(req, res) {
       });
     }
 
-    // Mode 2: Council / Best-Answer Mode with Deadline-Budgeted Drafts + Judge
+    // Mode 2: Council / Best-Answer Mode with Deadline-Budgeted Drafts + Judge + Fast Failsafe
     if (effectiveMode === 'council') {
-      const councilTargets = [
+      const allCouncilTargets = [
         'gemini-4-hydrogen',
         'openai/gpt-oss-120b',
         'nvidia/nemotron-3-ultra-550b-a55b:free',
         '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
       ];
-      const draftTimeoutMs = Math.min(COUNCIL_MODEL_TIMEOUT_MS, getRemainingBudgetMs(startedAt, 2500));
+      const configuredTargets = allCouncilTargets.filter((id) => isProviderConfiguredForModel(id));
+      const councilTargets = configuredTargets.length > 0 ? configuredTargets : allCouncilTargets;
 
       const settled = await Promise.allSettled(
         councilTargets.map((modelId) => {
           const meta = getModelMeta(modelId);
+          const isFreeOpenRouter = modelId.includes(':free') || modelId === 'openrouter/free';
+          const draftTimeoutMs = Math.min(
+            isFreeOpenRouter ? 9500 : COUNCIL_MODEL_TIMEOUT_MS,
+            getRemainingBudgetMs(startedAt, 5000)
+          );
           return withAbortTimeout(
             (signal) =>
               callModelById({
@@ -1275,8 +1281,70 @@ export default async function handler(req, res) {
 
       const successful = councilDrafts.filter((d) => d.status === 'fulfilled' && d.text);
       if (successful.length === 0) {
+        // Automatic single-model fast failsafe if all parallel council drafts timed out or failed
+        const failsafeCandidates = [
+          'gemini-3.5-flash-lite',
+          'openai/gpt-oss-120b',
+          '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+          'openrouter/free',
+        ].filter((id) => isProviderConfiguredForModel(id));
+
+        for (const fallbackId of failsafeCandidates) {
+          const remaining = getRemainingBudgetMs(startedAt, 0);
+          if (remaining < 3500) break;
+          const meta = getModelMeta(fallbackId);
+          try {
+            const fallbackResult = await withAbortTimeout(
+              (signal) =>
+                callModelById({
+                  modelId: fallbackId,
+                  messages,
+                  systemInstruction,
+                  attachments,
+                  useNativeSearchFallback,
+                  thinkingLevel: 'MINIMAL',
+                  signal,
+                }),
+              Math.min(11000, remaining - 400),
+              meta.label
+            );
+            if (fallbackResult?.text) {
+              const mergedCitations =
+                baseCitations.length > 0 ? baseCitations : fallbackResult.citations || [];
+              const searchProvider = baseSearchProvider || fallbackResult.searchProvider || null;
+              return res.status(200).json({
+                mode: 'council',
+                text: fallbackResult.text,
+                modelId: fallbackResult.modelId,
+                modelLabel: `Council (Failsafe · ${fallbackResult.modelLabel})`,
+                provider: fallbackResult.provider,
+                fallbackUsed: true,
+                councilDrafts,
+                citations: mergedCitations,
+                searchProvider,
+                tavilyUsed: searchProvider === 'tavily',
+                followUps: buildFollowUpSuggestions({
+                  prompt: lastUserMsg,
+                  responseText: fallbackResult.text,
+                  hasCitations: mergedCitations.length > 0,
+                  persona: personaPreset.id,
+                }),
+                latencyMs: Date.now() - startedAt,
+              });
+            }
+          } catch {
+            // Try next configured fast failsafe
+          }
+        }
+
+        const draftErrorSummary = councilDrafts
+          .map((d) => `${d.modelLabel}: ${d.error || 'Failed'}`)
+          .slice(0, 3)
+          .join(' | ');
         return res.status(504).json({
-          error: 'All council models failed or timed out. Check System Status / API Health or try Smart Auto mode.',
+          error: `All council models failed or timed out. Check Settings → API Health or try Smart Auto mode.${
+            draftErrorSummary ? ` (${draftErrorSummary})` : ''
+          }`,
           councilDrafts,
         });
       }
@@ -1295,7 +1363,7 @@ export default async function handler(req, res) {
 
       const ai = getGeminiClient();
       const remainingForJudge = getRemainingBudgetMs(startedAt, 0);
-      if (ai && successful.length > 1 && remainingForJudge > 3000) {
+      if (ai && successful.length > 1 && remainingForJudge > 3500) {
         const judgePrompt = [
           'You are the Master Judge & Synthesizer for SPLENDID AI.',
           `User Question:\n${lastUserMsg}`,
@@ -1322,7 +1390,7 @@ export default async function handler(req, res) {
                 signal,
                 ['gemini-3.5-flash-lite', 'gemini-4-hydrogen']
               ),
-            Math.min(5500, remainingForJudge - 500),
+            Math.min(10000, remainingForJudge - 500),
             'Gemini Judge'
           );
           if (judgeResp.text?.trim()) {
@@ -1363,7 +1431,7 @@ export default async function handler(req, res) {
         return res.status(400).json({ error: 'Select at least 2 models for Side-by-Side Comparison.' });
       }
 
-      const compareTimeoutMs = Math.min(9000, getRemainingBudgetMs(startedAt, 3500));
+      const compareTimeoutMs = Math.min(15000, getRemainingBudgetMs(startedAt, 5000));
       const settled = await Promise.allSettled(
         targets.map((modelId) => {
           const meta = getModelMeta(modelId);
@@ -1439,7 +1507,7 @@ export default async function handler(req, res) {
 
     // Mode 4: Manual Model Picker with Timeout Guard
     const manualMeta = getModelMeta(selectedModel);
-    const manualTimeoutMs = Math.min(14000, getRemainingBudgetMs(startedAt, 4000));
+    const manualTimeoutMs = Math.min(22000, getRemainingBudgetMs(startedAt, 6000));
     const result = await withAbortTimeout(
       (signal) =>
         callModelById({

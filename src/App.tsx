@@ -1203,7 +1203,7 @@ export default function App() {
     const timeoutId = window.setTimeout(() => {
       abortReasonRef.current = 'timeout';
       controller.abort();
-    }, 32000);
+    }, 50000);
 
     try {
       const res = await fetch(apiUrl('/api/chat'), {
