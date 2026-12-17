@@ -104,6 +104,7 @@ service cloud.firestore {
           'compareResults',
           'imageUrl',
           'imagePrompt',
+          'financialToolResult',
           'followUps',
           'error',
           'tags',
@@ -131,6 +132,15 @@ service cloud.firestore {
         && (!('compareResults' in data) || (data.compareResults is list && data.compareResults.size() <= 4 && (data.compareResults.size() == 0 || data.compareResults[0] is map)))
         && (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 750000))
         && (!('imagePrompt' in data) || (data.imagePrompt is string && data.imagePrompt.size() <= 2000))
+        && (!('financialToolResult' in data) || (
+          data.financialToolResult is map
+          && data.financialToolResult.keys().hasAll(['action', 'data'])
+          && data.financialToolResult.keys().hasOnly(['action', 'format', 'query', 'data', 'rawText'])
+          && data.financialToolResult.action is string
+          && data.financialToolResult.action in ['generate', 'validate-card', 'bin', 'validate-iban']
+          && data.financialToolResult.data is map
+          && (!('rawText' in data.financialToolResult) || (data.financialToolResult.rawText is string && data.financialToolResult.rawText.size() <= 20000))
+        ))
         && (!('followUps' in data) || (data.followUps is list && data.followUps.size() <= 3 && (data.followUps.size() == 0 || (data.followUps[0] is string && data.followUps[0].size() <= 160))))
         && (!('error' in data) || (data.error is string && data.error.size() <= 2000))
         && (!('tags' in data) || isValidTagList(data.tags))

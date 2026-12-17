@@ -54,6 +54,16 @@ export interface CompareResult {
   error?: string | null;
 }
 
+export type FinancialToolAction = 'generate' | 'validate-card' | 'bin' | 'validate-iban';
+
+export interface FinancialToolResultPayload {
+  action: FinancialToolAction;
+  format?: 'json' | 'xml' | 'csv';
+  query?: Record<string, string | number>;
+  data: Record<string, unknown>;
+  rawText?: string;
+}
+
 export interface ChatMessage {
   id: string;
   chatId?: string;
@@ -76,6 +86,7 @@ export interface ChatMessage {
   compareResults?: CompareResult[];
   imageUrl?: string;
   imagePrompt?: string;
+  financialToolResult?: FinancialToolResultPayload;
   followUps?: string[];
   error?: string;
   tags?: TagItem[];
@@ -144,6 +155,7 @@ export interface HealthStatus {
     CLOUDFLARE_API_KEY: boolean;
     CLOUDFLARE_ACCOUNT_ID: boolean;
     TAVILY_API_KEY: boolean;
+    CCARD_API_TOKEN?: boolean;
   };
   providers: {
     gemini: boolean;
@@ -151,6 +163,7 @@ export interface HealthStatus {
     openrouter: boolean;
     cloudflare: boolean;
     tavily: boolean;
+    financialTools?: boolean;
   };
   timestamp: string;
 }

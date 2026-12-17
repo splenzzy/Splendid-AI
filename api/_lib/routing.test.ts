@@ -5,6 +5,7 @@ import {
   classifyAutoRoute,
   deduplicateMemories,
   deriveChatTitle,
+  detectFinancialToolIntent,
   detectPromptIntent,
   formatCustomInstructionsForPrompt,
   formatMemoriesForPrompt,
@@ -187,4 +188,30 @@ test('sanitizeRefinedImagePrompt strips labels/quotes and preserves fallback on 
   );
   const longText = 'detailed lighting '.repeat(40);
   assert.ok(sanitizeRefinedImagePrompt(longText, 'fallback').length <= 500);
+});
+
+test('detectFinancialToolIntent parses slash commands and natural language requests safely', () => {
+  assert.deepEqual(detectFinancialToolIntent('/ccgen 5 csv'), {
+    type: 'financial_tool',
+    action: 'generate',
+    params: { count: 5, format: 'csv' },
+    prompt: '/ccgen 5 csv',
+  });
+  assert.equal(detectFinancialToolIntent('/ccgen 25')?.params.count, 10);
+
+  const val = detectFinancialToolIntent('/validatecc 4111-1111-1111-1111');
+  assert.equal(val?.action, 'validate-card');
+  assert.equal(val?.params.card_number, '4111111111111111');
+  assert.equal(val?.missingInputHint, null);
+
+  const bin = detectFinancialToolIntent('check bin 411111');
+  assert.equal(bin?.action, 'bin');
+  assert.equal(bin?.params.bin, '411111');
+
+  const iban = detectFinancialToolIntent('validate iban GB82 WEST 1234 5698 7654 32');
+  assert.equal(iban?.action, 'validate-iban');
+  assert.equal(iban?.params.iban, 'GB82WEST12345698765432');
+
+  assert.equal(detectFinancialToolIntent('generate 3 test credit cards in json')?.action, 'generate');
+  assert.equal(detectFinancialToolIntent('explain how the Luhn algorithm works in TypeScript'), null);
 });

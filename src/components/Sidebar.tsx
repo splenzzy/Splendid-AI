@@ -1,10 +1,14 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowUpRight,
   Bookmark,
+  Building2,
   Check,
   CheckCircle2,
   Clock,
+  CreditCard,
+  Landmark,
   LayoutGrid,
   Loader2,
   LogIn,
@@ -15,16 +19,19 @@ import {
   Plus,
   RotateCcw,
   Search,
+  ShieldCheck,
   SlidersHorizontal,
   Sparkles,
   Tag,
   Trash2,
+  Wrench,
   X,
 } from 'lucide-react';
 import { MODEL_CATALOG } from '../../api/_lib/routing.js';
 import type {
   ChatThread,
   CustomInstructionsSettings,
+  FinancialToolAction,
   IntelligenceMode,
   PromptTemplate,
   TagColorId,
@@ -85,6 +92,13 @@ interface SidebarProps {
   onToggleCompareModel: (modelId: string) => void;
   onChangeCompareModels?: (modelIds: string[]) => void;
   onNotifyStatus?: (state: 'loading' | 'confirmed' | 'error', message: string) => void;
+  onRunFinancialCommand?: (command: string) => void;
+  financialRateLimit?: {
+    freeTierDailyLimit: number;
+    usedToday: number | null;
+    remainingEstimated: number | null;
+    resetsAt: string;
+  } | null;
   customInstructions: CustomInstructionsSettings;
   onOpenChatSettings: () => void;
   user: {
@@ -149,6 +163,8 @@ export function Sidebar({
   onToggleCompareModel,
   onChangeCompareModels,
   onNotifyStatus,
+  onRunFinancialCommand,
+  financialRateLimit,
   customInstructions,
   onOpenChatSettings,
   user,
@@ -192,6 +208,66 @@ export function Sidebar({
   const [confirmControlsOpen, setConfirmControlsOpen] = useState(false);
   const [applyingControls, setApplyingControls] = useState(false);
   const [controlsStatus, setControlsStatus] = useState<string | null>(null);
+
+  // Developer & Financial Tools quick runner state
+  const [finAction, setFinAction] = useState<FinancialToolAction>('generate');
+  const [finCount, setFinCount] = useState<number>(5);
+  const [finFormat, setFinFormat] = useState<'json' | 'csv' | 'xml'>('json');
+  const [finInput, setFinInput] = useState<string>('');
+
+  const { builtFinancialCommand, finValidationError } = useMemo(() => {
+    if (finAction === 'generate') {
+      return {
+        builtFinancialCommand: `/ccgen ${finCount} ${finFormat}`,
+        finValidationError: null as string | null,
+      };
+    }
+    const raw = finInput.trim();
+    if (finAction === 'validate-card') {
+      const cleaned = raw.replace(/[\s-]+/g, '');
+      if (!raw) return { builtFinancialCommand: '', finValidationError: null };
+      if (!/^\d+$/.test(cleaned)) {
+        return {
+          builtFinancialCommand: '',
+          finValidationError: '400: Card number must contain only digits (12–19 digits).',
+        };
+      }
+      if (cleaned.length < 12 || cleaned.length > 19) {
+        return {
+          builtFinancialCommand: '',
+          finValidationError: `400: Enter 12–19 digits (${cleaned.length} entered).`,
+        };
+      }
+      return { builtFinancialCommand: `/validatecc ${cleaned}`, finValidationError: null };
+    }
+    if (finAction === 'bin') {
+      const cleaned = raw.replace(/[\s-]+/g, '');
+      if (!raw) return { builtFinancialCommand: '', finValidationError: null };
+      if (!/^\d+$/.test(cleaned)) {
+        return {
+          builtFinancialCommand: '',
+          finValidationError: '400: BIN prefix must contain numeric digits (e.g. 411111).',
+        };
+      }
+      if (cleaned.length < 6) {
+        return {
+          builtFinancialCommand: '',
+          finValidationError: `400: BIN requires at least 6 digits (${cleaned.length}/6).`,
+        };
+      }
+      return { builtFinancialCommand: `/bin ${cleaned.slice(0, 6)}`, finValidationError: null };
+    }
+    const cleanedIban = raw.replace(/\s+/g, '').toUpperCase();
+    if (!raw) return { builtFinancialCommand: '', finValidationError: null };
+    if (!/^[A-Z]{2}[0-9A-Z]{10,32}$/.test(cleanedIban)) {
+      return {
+        builtFinancialCommand: '',
+        finValidationError:
+          '400: IBAN must start with a 2-letter country code + 10–32 alphanumeric characters.',
+      };
+    }
+    return { builtFinancialCommand: `/iban ${cleanedIban}`, finValidationError: null };
+  }, [finAction, finCount, finFormat, finInput]);
 
   useEffect(() => {
     setDraftMode(intelligenceMode);
@@ -1330,6 +1406,167 @@ export function Sidebar({
                   ? 'Edit Custom Instructions'
                   : 'Set Custom Instructions'}
               </button>
+            </div>
+
+            {/* Developer & Financial Tools */}
+            <div className="rounded-2xl liquid-glass p-3 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-white">
+                  <Wrench className="w-3.5 h-3.5" style={{ color: 'var(--glass-accent-soft)' }} />
+                  <span>Developer & Financial Tools</span>
+                </span>
+                <span className="text-[10px] font-mono text-slate-400">Proxy</span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-1.5">
+                {[
+                  { id: 'generate' as const, label: 'Card Gen', icon: CreditCard },
+                  { id: 'validate-card' as const, label: 'Luhn Check', icon: ShieldCheck },
+                  { id: 'bin' as const, label: 'BIN Lookup', icon: Building2 },
+                  { id: 'validate-iban' as const, label: 'IBAN Check', icon: Landmark },
+                ].map((tool) => {
+                  const ToolIcon = tool.icon;
+                  const active = finAction === tool.id;
+                  return (
+                    <button
+                      key={tool.id}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => {
+                        setFinAction(tool.id);
+                        setFinInput('');
+                      }}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-[11px] font-medium transition-all ${
+                        active
+                          ? 'liquid-glass-pill-active text-white'
+                          : 'liquid-glass-pill text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      <ToolIcon
+                        className="w-3 h-3 shrink-0"
+                        style={active ? { color: 'var(--glass-accent-soft)' } : undefined}
+                      />
+                      <span className="truncate">{tool.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {finAction === 'generate' ? (
+                <div className="grid grid-cols-2 gap-1.5">
+                  <label className="space-y-1">
+                    <span className="text-[10px] text-slate-400">Count (1–10)</span>
+                    <select
+                      value={finCount}
+                      onChange={(e) => setFinCount(Number(e.target.value))}
+                      aria-label="Test card count"
+                      className="w-full px-2.5 py-1.5 text-xs rounded-xl bg-[#0D1017] border border-white/[0.12] text-slate-100 focus:outline-none focus:border-white/30"
+                    >
+                      {[1, 2, 3, 5, 8, 10].map((n) => (
+                        <option key={n} value={n}>
+                          {n} {n === 1 ? 'card' : 'cards'}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[10px] text-slate-400">Format</span>
+                    <select
+                      value={finFormat}
+                      onChange={(e) => setFinFormat(e.target.value as 'json' | 'csv' | 'xml')}
+                      aria-label="Output format"
+                      className="w-full px-2.5 py-1.5 text-xs rounded-xl bg-[#0D1017] border border-white/[0.12] text-slate-100 focus:outline-none focus:border-white/30"
+                    >
+                      <option value="json">JSON</option>
+                      <option value="csv">CSV</option>
+                      <option value="xml">XML</option>
+                    </select>
+                  </label>
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  <input
+                    type="text"
+                    value={finInput}
+                    onChange={(e) => setFinInput(e.target.value)}
+                    placeholder={
+                      finAction === 'validate-card'
+                        ? 'Card number (e.g. 4111111111111111)'
+                        : finAction === 'bin'
+                        ? '6-digit BIN (e.g. 411111)'
+                        : 'IBAN (e.g. GB82WEST12345698765432)'
+                    }
+                    aria-label="Financial tool input"
+                    aria-invalid={Boolean(finValidationError)}
+                    className={`w-full px-2.5 py-1.5 text-xs font-mono rounded-xl bg-black/30 border text-slate-100 placeholder:text-slate-500 focus:outline-none ${
+                      finValidationError
+                        ? 'border-amber-400/50 focus:border-amber-400'
+                        : 'border-white/[0.12] focus:border-white/30'
+                    }`}
+                  />
+                  {finValidationError && (
+                    <p
+                      role="alert"
+                      className="flex items-start gap-1.5 text-[10px] text-amber-300 leading-snug px-1"
+                    >
+                      <AlertTriangle className="w-3 h-3 shrink-0 mt-0.5" />
+                      <span>{finValidationError}</span>
+                    </p>
+                  )}
+                </div>
+              )}
+
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={!builtFinancialCommand || !onRunFinancialCommand}
+                  onClick={() => {
+                    if (!builtFinancialCommand || !onRunFinancialCommand) return;
+                    onRunFinancialCommand(builtFinancialCommand);
+                    onClose();
+                  }}
+                  className="flex-1 inline-flex items-center justify-center gap-1.5 py-1.5 px-3 rounded-full liquid-drop-btn text-[11px] font-semibold text-white disabled:opacity-40"
+                >
+                  <ArrowUpRight className="w-3.5 h-3.5" />
+                  <span>Run in Chat</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const snippet =
+                      builtFinancialCommand ||
+                      (finAction === 'validate-card'
+                        ? '/validatecc 4111111111111111'
+                        : finAction === 'bin'
+                        ? '/bin 411111'
+                        : finAction === 'validate-iban'
+                        ? '/iban GB82WEST12345698765432'
+                        : '/ccgen 5 json');
+                    onInsertTemplate(snippet);
+                    onClose();
+                  }}
+                  className="px-2.5 py-1.5 rounded-full liquid-glass-pill text-[11px] font-medium text-slate-200 hover:text-white"
+                  title="Insert command into prompt"
+                >
+                  Insert
+                </button>
+              </div>
+              <div className="space-y-1 pt-0.5 border-t border-white/[0.08]">
+                <p className="text-[10px] text-slate-400 leading-relaxed">
+                  Commands: <code className="text-slate-300 font-mono">/ccgen</code>,{' '}
+                  <code className="text-slate-300 font-mono">/validatecc</code>,{' '}
+                  <code className="text-slate-300 font-mono">/bin</code>,{' '}
+                  <code className="text-slate-300 font-mono">/iban</code>
+                </p>
+                <p className="text-[10px] text-slate-400 flex items-center justify-between gap-2">
+                  <span>
+                    {financialRateLimit && financialRateLimit.remainingEstimated !== null
+                      ? `Remaining today: ${financialRateLimit.remainingEstimated}/${financialRateLimit.freeTierDailyLimit}`
+                      : 'Free Tier: 50 queries/day'}
+                  </span>
+                  <span className="text-slate-500">Resets midnight</span>
+                </p>
+              </div>
             </div>
 
             {/* Automatic Intent Routing Note */}

@@ -18,6 +18,7 @@ export default async function handler(req, res) {
     CLOUDFLARE_API_KEY: isConfigured(process.env.CLOUDFLARE_API_KEY),
     CLOUDFLARE_ACCOUNT_ID: isConfigured(process.env.CLOUDFLARE_ACCOUNT_ID),
     TAVILY_API_KEY: isConfigured(process.env.TAVILY_API_KEY),
+    CCARD_API_TOKEN: isConfigured(process.env.CCARD_API_TOKEN),
   };
 
   const providers = {
@@ -26,6 +27,7 @@ export default async function handler(req, res) {
     openrouter: keys.OPENROUTER_API_KEY,
     cloudflare: keys.CLOUDFLARE_API_KEY && keys.CLOUDFLARE_ACCOUNT_ID,
     tavily: keys.TAVILY_API_KEY,
+    financialTools: keys.CCARD_API_TOKEN,
   };
 
   return res.status(200).json({

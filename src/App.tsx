@@ -12,6 +12,7 @@ import { MotionConfig } from 'motion/react';
 import {
   buildFollowUpSuggestions,
   deriveChatTitle,
+  detectFinancialToolIntent,
   detectPromptIntent,
   MODEL_CATALOG,
 } from '../api/_lib/routing.js';
@@ -20,6 +21,7 @@ import { AppLogo } from './components/AppLogo';
 import { ArtifactDrawer } from './components/ArtifactDrawer';
 import { ChatSettingsModal, type SettingsTabId } from './components/ChatSettingsModal';
 import { Composer } from './components/Composer';
+import { formatFinancialToolSummary } from './components/FinancialToolCard';
 import { Header } from './components/Header';
 import { MessageBubble } from './components/MessageBubble';
 import { OfflineIndicator } from './components/OfflineIndicator';
@@ -70,6 +72,8 @@ import type {
   ChatMessage,
   ChatThread,
   CustomInstructionsSettings,
+  FinancialToolAction,
+  FinancialToolResultPayload,
   GlassAccentId,
   HealthStatus,
   IntelligenceMode,
@@ -265,6 +269,12 @@ export default function App() {
   const [healthStatus, setHealthStatus] = useState<HealthStatus | null>(null);
   const [healthLoading, setHealthLoading] = useState(false);
   const [healthError, setHealthError] = useState<string | null>(null);
+  const [financialRateLimit, setFinancialRateLimit] = useState<{
+    freeTierDailyLimit: number;
+    usedToday: number | null;
+    remainingEstimated: number | null;
+    resetsAt: string;
+  } | null>(null);
 
   const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null);
   const [streamingMessageId, setStreamingMessageId] = useState<string | null>(null);
@@ -1060,6 +1070,210 @@ export default function App() {
     userPrompt: string;
     attachments: Attachment[];
   }) => {
+    const financialIntent = detectFinancialToolIntent(userPrompt, attachments.length > 0);
+    if (financialIntent) {
+      const toolAction = financialIntent.action as FinancialToolAction;
+      const actionLabels: Record<FinancialToolAction, string> = {
+        generate: 'Financial Tools · Card Gen',
+        'validate-card': 'Financial Tools · Luhn Check',
+        bin: 'Financial Tools · BIN Lookup',
+        'validate-iban': 'Financial Tools · IBAN Check',
+      };
+
+      if (financialIntent.missingInputHint) {
+        const hintMsg: ChatMessage = {
+          id: createId('msg'),
+          role: 'assistant',
+          content: '',
+          createdAt: Date.now(),
+          modelId: 'financial-tools',
+          modelLabel: actionLabels[toolAction],
+          provider: 'ccardgenerator',
+          routeReason: 'HTTP 400 · Bad Request',
+          error: financialIntent.missingInputHint,
+        };
+        const withHint = [...baseMessages, hintMsg];
+        const summary = computeChatSummaryFields(withHint);
+        setChats((prev) =>
+          prev.map((c) =>
+            c.id === targetChatId
+              ? { ...c, messages: withHint, ...summary, updatedAt: Date.now() }
+              : c
+          )
+        );
+        void appendChatMessagesBatch(uid, targetChatId, [hintMsg], withHint).catch(() => {});
+        return;
+      }
+
+      setThinkingSteps([
+        'Running Financial & Developer Tools...',
+        'Fetching structured result via secure proxy...',
+      ]);
+      setIsSending(true);
+
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+      abortReasonRef.current = null;
+      const timeoutId = window.setTimeout(() => {
+        abortReasonRef.current = 'timeout';
+        controller.abort();
+      }, 15000);
+
+      try {
+        const res = await fetch(
+          apiUrl(`/api/financial-tools?action=${encodeURIComponent(toolAction)}`),
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            signal: controller.signal,
+            body: JSON.stringify(financialIntent.params),
+          }
+        );
+        const data = await res.json().catch(() => ({}));
+
+        if (data?.rateLimit && typeof data.rateLimit === 'object') {
+          setFinancialRateLimit(data.rateLimit);
+        }
+
+        if (res.ok && data?.ok) {
+          const parsedFormat: 'json' | 'xml' | 'csv' | undefined =
+            data.format === 'json' || data.format === 'xml' || data.format === 'csv'
+              ? data.format
+              : undefined;
+          const toolPayload: FinancialToolResultPayload = {
+            action: toolAction,
+            ...(parsedFormat ? { format: parsedFormat } : {}),
+            query: data.query,
+            data: (data.data && typeof data.data === 'object' ? data.data : {}) as Record<
+              string,
+              unknown
+            >,
+            ...(data.rawText ? { rawText: String(data.rawText) } : {}),
+          };
+          const toolMsg: ChatMessage = {
+            id: createId('msg'),
+            role: 'assistant',
+            content: formatFinancialToolSummary(toolPayload),
+            financialToolResult: toolPayload,
+            modelId: 'financial-tools',
+            modelLabel: actionLabels[toolAction],
+            provider: 'ccardgenerator',
+            latencyMs: typeof data.latencyMs === 'number' ? data.latencyMs : undefined,
+            followUps: buildFollowUpSuggestions({
+              prompt: userPrompt,
+              isFinancialTool: true,
+              persona,
+            }),
+            createdAt: Date.now(),
+          };
+          const withTool = [...baseMessages, toolMsg];
+          const summary = computeChatSummaryFields(withTool);
+          setChats((prev) =>
+            prev.map((c) =>
+              c.id === targetChatId
+                ? { ...c, messages: withTool, ...summary, updatedAt: Date.now() }
+                : c
+            )
+          );
+          void appendChatMessagesBatch(uid, targetChatId, [toolMsg], withTool).catch(() => {});
+        } else {
+          const statusCode =
+            typeof data?.statusCode === 'number' ? data.statusCode : res.status || 500;
+          const errorTitle =
+            typeof data?.errorTitle === 'string' && data.errorTitle
+              ? data.errorTitle
+              : statusCode === 400
+              ? 'Bad Request'
+              : statusCode === 401
+              ? 'Unauthorized'
+              : statusCode === 429
+              ? 'Too Many Requests'
+              : statusCode === 504
+              ? 'Gateway Timeout'
+              : 'Internal Server Error';
+          const baseErrText =
+            typeof data?.error === 'string' && data.error
+              ? data.error
+              : `Financial tool request failed (HTTP ${statusCode}).`;
+          const hintText =
+            typeof data?.hint === 'string' && data.hint && !baseErrText.includes(data.hint)
+              ? `${baseErrText}\n\n${data.hint}`
+              : baseErrText;
+          const errMsg: ChatMessage = {
+            id: createId('msg'),
+            role: 'assistant',
+            content: '',
+            createdAt: Date.now(),
+            modelId: 'financial-tools',
+            modelLabel: actionLabels[toolAction],
+            provider: 'ccardgenerator',
+            routeReason: `HTTP ${statusCode} · ${errorTitle}`,
+            latencyMs: typeof data?.latencyMs === 'number' ? data.latencyMs : undefined,
+            error: hintText,
+          };
+          const withErr = [...baseMessages, errMsg];
+          const summary = computeChatSummaryFields(withErr);
+          setChats((prev) =>
+            prev.map((c) =>
+              c.id === targetChatId
+                ? { ...c, messages: withErr, ...summary, updatedAt: Date.now() }
+                : c
+            )
+          );
+          void appendChatMessagesBatch(uid, targetChatId, [errMsg], withErr).catch(() => {});
+        }
+      } catch (err) {
+        const wasTimeout = abortReasonRef.current === 'timeout';
+        const isManualAbort =
+          err instanceof DOMException && err.name === 'AbortError' && !wasTimeout;
+        const errMsg: ChatMessage = isManualAbort
+          ? {
+              id: createId('msg'),
+              role: 'assistant',
+              content: 'Financial tool request stopped.',
+              createdAt: Date.now(),
+              modelId: 'financial-tools',
+              modelLabel: actionLabels[toolAction],
+              provider: 'ccardgenerator',
+            }
+          : {
+              id: createId('msg'),
+              role: 'assistant',
+              content: '',
+              createdAt: Date.now(),
+              modelId: 'financial-tools',
+              modelLabel: actionLabels[toolAction],
+              provider: 'ccardgenerator',
+              routeReason: wasTimeout
+                ? 'HTTP 504 · Gateway Timeout'
+                : 'HTTP 500 · Internal Server Error',
+              error: wasTimeout
+                ? 'Financial tool request timed out. Click Retry / Regenerate to try again.'
+                : err instanceof Error
+                ? err.message
+                : 'Unable to reach /api/financial-tools.',
+            };
+        const withErr = [...baseMessages, errMsg];
+        const summary = computeChatSummaryFields(withErr);
+        setChats((prev) =>
+          prev.map((c) =>
+            c.id === targetChatId
+              ? { ...c, messages: withErr, ...summary, updatedAt: Date.now() }
+              : c
+          )
+        );
+        void appendChatMessagesBatch(uid, targetChatId, [errMsg], withErr).catch(() => {});
+      } finally {
+        window.clearTimeout(timeoutId);
+        abortReasonRef.current = null;
+        if (abortControllerRef.current === controller) {
+          abortControllerRef.current = null;
+        }
+        setIsSending(false);
+      }
+      return;
+    }
+
     const intent = detectPromptIntent(userPrompt, attachments.length > 0);
     const isImageRequest = intent.type === 'image' || persona === 'image_generation';
     const cleanPrompt = isImageRequest ? (persona === 'image_generation' ? userPrompt : intent.prompt || userPrompt) : userPrompt;
@@ -1425,7 +1639,8 @@ export default function App() {
       void appendChatMessagesBatch(uid, targetChatId, [userMsg], nextMessages, activeChat || undefined).catch(() => {});
     }
 
-    if (intent.type !== 'image') {
+    const isFinancialCommand = Boolean(detectFinancialToolIntent(prompt, attachments.length > 0));
+    if (intent.type !== 'image' && !isFinancialCommand) {
       runBackgroundMemoryExtraction(uid, cleanPrompt, memories);
       if (isFirstMessage && cleanPrompt) {
         fetch(apiUrl('/api/chat'), {
@@ -1765,6 +1980,10 @@ export default function App() {
         onToggleCompareModel={handleToggleCompareModel}
         onChangeCompareModels={setCompareModels}
         onNotifyStatus={showStatusToast}
+        onRunFinancialCommand={(command) => {
+          void handleSend({ prompt: command, attachments: [] });
+        }}
+        financialRateLimit={financialRateLimit}
         customInstructions={customInstructions}
         onOpenChatSettings={() => openSettingsTab('general')}
         user={user}

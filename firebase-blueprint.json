@@ -158,6 +158,10 @@
           "description": "Prompt used for image generation",
           "maxLength": 2000
         },
+        "financialToolResult": {
+          "type": "object",
+          "description": "Structured response payload from /api/financial-tools proxy (card generation, Luhn validation, BIN lookup, IBAN check)"
+        },
         "followUps": {
           "type": "array",
           "description": "Suggested follow-up prompts (max 3)"

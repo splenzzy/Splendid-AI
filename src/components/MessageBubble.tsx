@@ -32,6 +32,7 @@ import { getNextStreamIndex } from '../utils/streamText';
 import { getTagColorStyle, removeTagFromList } from '../utils/tags';
 import { AppLogo } from './AppLogo';
 import { ConfirmDialog } from './ConfirmDialog';
+import { FinancialToolCard, FinancialToolErrorCard } from './FinancialToolCard';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { TagBadge } from './TagBadge';
 import { TagPickerPopover } from './TagPickerPopover';
@@ -584,9 +585,21 @@ export const MessageBubble = React.memo(function MessageBubble({
 
         {/* Error State */}
         {message.error ? (
-          <div className="rounded-2xl border border-red-500/35 bg-red-500/10 backdrop-blur-xl px-4 py-3 text-sm text-red-200">
-            {message.error}
-          </div>
+          message.provider === 'ccardgenerator' ||
+          message.modelId === 'financial-tools' ||
+          /^HTTP\s+(400|401|429|500|504)\b/i.test(message.routeReason || '') ? (
+            <FinancialToolErrorCard
+              message={message}
+              onRetry={onRegenerate ? () => onRegenerate(message.id) : undefined}
+              disableActions={disableActions}
+            />
+          ) : (
+            <div className="rounded-2xl border border-red-500/35 bg-red-500/10 backdrop-blur-xl px-4 py-3 text-sm text-red-200">
+              {message.error}
+            </div>
+          )
+        ) : message.financialToolResult ? (
+          <FinancialToolCard result={message.financialToolResult} />
         ) : message.imageUrl ? (
           /* Generated Image Inline Preview + 1-Click Download */
           <div className="max-w-lg rounded-2xl liquid-glass overflow-hidden">

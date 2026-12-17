@@ -42,6 +42,10 @@ const ENV_VAR_DETAILS: {
     key: 'TAVILY_API_KEY',
     role: 'Live Tavily Web Search Snippets & Source Citations',
   },
+  {
+    key: 'CCARD_API_TOKEN',
+    role: 'Financial & Developer Tools Proxy (Test Card Gen, Luhn, BIN, IBAN)',
+  },
 ];
 
 export function HealthStatusContent({

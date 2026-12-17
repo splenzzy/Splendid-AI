@@ -231,6 +231,17 @@ function sanitizeSingleMessageForFirestore(
     clean.imageUrl = msg.imageUrl;
   }
   if (msg.imagePrompt) clean.imagePrompt = String(msg.imagePrompt).slice(0, 2000);
+  if (msg.financialToolResult && typeof msg.financialToolResult === 'object') {
+    clean.financialToolResult = {
+      action: msg.financialToolResult.action,
+      data: msg.financialToolResult.data || {},
+      ...(msg.financialToolResult.format ? { format: msg.financialToolResult.format } : {}),
+      ...(msg.financialToolResult.query ? { query: msg.financialToolResult.query } : {}),
+      ...(msg.financialToolResult.rawText
+        ? { rawText: String(msg.financialToolResult.rawText).slice(0, 20000) }
+        : {}),
+    };
+  }
   if (msg.followUps?.length) {
     clean.followUps = msg.followUps
       .filter((f) => typeof f === 'string' && f.trim().length > 0)
@@ -270,6 +281,10 @@ function mapDocToMessage(
     compareResults: Array.isArray(data.compareResults) ? data.compareResults : undefined,
     imageUrl: data.imageUrl,
     imagePrompt: data.imagePrompt,
+    financialToolResult:
+      data.financialToolResult && typeof data.financialToolResult === 'object'
+        ? data.financialToolResult
+        : undefined,
     followUps: Array.isArray(data.followUps) ? data.followUps : undefined,
     error: data.error,
     bookmarked: Boolean(data.bookmarked),

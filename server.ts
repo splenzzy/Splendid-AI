@@ -7,6 +7,7 @@ import { fileURLToPath } from 'url';
 import chatHandler from './api/chat.js';
 import transcribeHandler from './api/transcribe.js';
 import healthHandler from './api/health.js';
+import financialToolsHandler from './api/financial-tools.js';
 import { normalizeUrlPrefix } from './src/utils/urlPrefix.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -26,6 +27,7 @@ async function startServer() {
   apiRouter.all('/api/health', (req, res) => healthHandler(req, res));
   apiRouter.all('/api/chat', (req, res) => chatHandler(req, res));
   apiRouter.all('/api/transcribe', (req, res) => transcribeHandler(req, res));
+  apiRouter.all('/api/financial-tools', (req, res) => financialToolsHandler(req, res));
   app.use(mountPath, apiRouter);
 
   const isProd =

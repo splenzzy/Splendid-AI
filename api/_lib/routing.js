@@ -202,6 +202,150 @@ export function parseSlashCommand(input) {
 }
 
 /**
+ * Detects explicit Financial & Developer Tools slash commands (`/ccgen`, `/validatecc`, `/bin`, `/iban`)
+ * as well as clear natural-language requests for card generation, Luhn validation, BIN lookup, and IBAN check.
+ */
+export function detectFinancialToolIntent(input, hasAttachment = false) {
+  if (!input || typeof input !== 'string' || hasAttachment) return null;
+  const trimmed = input.trim();
+  if (!trimmed) return null;
+
+  // 1. /ccgen [count] [json|xml|csv]
+  const ccgenMatch = trimmed.match(/^\/ccgen(?:\s+([\s\S]+))?$/i);
+  if (ccgenMatch) {
+    const args = (ccgenMatch[1] || '').trim();
+    const numMatch = args.match(/\b(\d{1,2})\b/);
+    const fmtMatch = args.match(/\b(json|xml|csv)\b/i);
+    const count = numMatch ? Math.min(10, Math.max(1, Number(numMatch[1]))) : 5;
+    const format = fmtMatch ? fmtMatch[1].toLowerCase() : 'json';
+    return {
+      type: 'financial_tool',
+      action: 'generate',
+      params: { count, format },
+      prompt: trimmed,
+    };
+  }
+
+  // 2. /validatecc <number> (alias /ccval)
+  const validateCcMatch = trimmed.match(/^\/(?:validatecc|ccval)(?:\s+([\s\S]+))?$/i);
+  if (validateCcMatch) {
+    const digits = (validateCcMatch[1] || '').replace(/[\s-]+/g, '');
+    return {
+      type: 'financial_tool',
+      action: 'validate-card',
+      params: { card_number: digits },
+      missingInputHint: /^\d{12,19}$/.test(digits)
+        ? null
+        : 'Provide a 12–19 digit card number after /validatecc (e.g. /validatecc 4111111111111111).',
+      prompt: trimmed,
+    };
+  }
+
+  // 3. /bin <6-digit-bin>
+  const binSlashMatch = trimmed.match(/^\/bin(?:\s+([\s\S]+))?$/i);
+  if (binSlashMatch) {
+    const digits = (binSlashMatch[1] || '').replace(/[\s-]+/g, '');
+    return {
+      type: 'financial_tool',
+      action: 'bin',
+      params: { bin: digits.slice(0, 6) },
+      missingInputHint: /^\d{6,19}$/.test(digits)
+        ? null
+        : 'Provide a 6-digit BIN prefix after /bin (e.g. /bin 411111).',
+      prompt: trimmed,
+    };
+  }
+
+  // 4. /iban <iban>
+  const ibanSlashMatch = trimmed.match(/^\/iban(?:\s+([\s\S]+))?$/i);
+  if (ibanSlashMatch) {
+    const iban = (ibanSlashMatch[1] || '').replace(/\s+/g, '').toUpperCase();
+    return {
+      type: 'financial_tool',
+      action: 'validate-iban',
+      params: { iban },
+      missingInputHint: /^[A-Z]{2}[0-9A-Z]{10,32}$/.test(iban)
+        ? null
+        : 'Provide a valid IBAN after /iban (e.g. /iban GB82WEST12345698765432).',
+      prompt: trimmed,
+    };
+  }
+
+  // Avoid stealing coding/explanation prompts
+  if (
+    /\b(code|typescript|javascript|python|react|html|css|sql|algorithm|explain|how\s+does|how\s+do|what\s+is\s+a|tutorial)\b/i.test(
+      trimmed
+    )
+  ) {
+    return null;
+  }
+
+  // Natural Language: IBAN validation with an IBAN string
+  if (/\biban\b/i.test(trimmed) && /\b(validate|check|verify|is\b|lookup)\b/i.test(trimmed)) {
+    const compact = trimmed.toUpperCase().replace(/[^A-Z0-9\s]/g, ' ');
+    const ibanCandidate = compact.match(/\b([A-Z]{2}[0-9]{2}(?:\s*[A-Z0-9]{2,6}){2,8})\b/);
+    if (ibanCandidate) {
+      const iban = ibanCandidate[1].replace(/\s+/g, '');
+      if (/^[A-Z]{2}[0-9A-Z]{10,32}$/.test(iban)) {
+        return {
+          type: 'financial_tool',
+          action: 'validate-iban',
+          params: { iban },
+          prompt: trimmed,
+        };
+      }
+    }
+  }
+
+  // Natural Language: BIN lookup with a 6–8 digit BIN
+  if (/\bbin\b/i.test(trimmed) && /\b(check|lookup|look\s+up|find|info|bank|verify|what)\b/i.test(trimmed)) {
+    const binDigits = trimmed.match(/\b(\d{6,8})\b/);
+    if (binDigits) {
+      return {
+        type: 'financial_tool',
+        action: 'bin',
+        params: { bin: binDigits[1].slice(0, 6) },
+        prompt: trimmed,
+      };
+    }
+  }
+
+  // Natural Language: Card Luhn validation with 12–19 digits
+  if (/\b(validate|verify|check|luhn)\b/i.test(trimmed) && /\b(card|credit|debit|luhn|number)\b/i.test(trimmed)) {
+    const cardMatch = trimmed.match(/(?:\d[\s-]?){12,19}/);
+    if (cardMatch) {
+      const digits = cardMatch[0].replace(/[\s-]+/g, '');
+      if (/^\d{12,19}$/.test(digits)) {
+        return {
+          type: 'financial_tool',
+          action: 'validate-card',
+          params: { card_number: digits },
+          prompt: trimmed,
+        };
+      }
+    }
+  }
+
+  // Natural Language: Generate test/dummy credit cards
+  const nlGenMatch = trimmed.match(
+    /^(?:please\s+|can\s+you\s+|could\s+you\s+)?(?:generate|create|make|give\s+me)\s+(?:(\d{1,2})\s+)?(?:test|dummy|sample|mock|sandbox|fake)?\s*(?:test|dummy|sample|mock|sandbox|fake)\s+(?:credit\s+card|credit\s+cards|card\s+numbers?|cards?)\b/i
+  );
+  if (nlGenMatch) {
+    const count = nlGenMatch[1] ? Math.min(10, Math.max(1, Number(nlGenMatch[1]))) : 5;
+    const fmtMatch = trimmed.match(/\b(json|xml|csv)\b/i);
+    const format = fmtMatch ? fmtMatch[1].toLowerCase() : 'json';
+    return {
+      type: 'financial_tool',
+      action: 'generate',
+      params: { count, format },
+      prompt: trimmed,
+    };
+  }
+
+  return null;
+}
+
+/**
  * Automatically identifies whether a user prompt is requesting image generation or text chat.
  * Handles explicit `/image` commands as well as natural language requests while avoiding
  * false positives on code, SVG/HTML, or explanatory questions about images.
@@ -374,6 +518,13 @@ export function deduplicateMemories(existingMemories, candidateMemories) {
  */
 export function deriveChatTitle(message) {
   if (!message || typeof message !== 'string') return 'New Chat';
+  const fin = detectFinancialToolIntent(message);
+  if (fin) {
+    if (fin.action === 'generate') return `Card Gen (${fin.params.count || 5})`;
+    if (fin.action === 'validate-card') return 'Card Luhn Check';
+    if (fin.action === 'bin') return `BIN Lookup ${fin.params.bin || ''}`.trim();
+    if (fin.action === 'validate-iban') return `IBAN Check ${fin.params.iban?.slice(0, 8) || ''}`.trim();
+  }
   const intent = detectPromptIntent(message);
   const raw = intent.type === 'image' ? `Image: ${intent.prompt || message}` : message;
   const cleaned = raw
@@ -483,10 +634,19 @@ export function buildFollowUpSuggestions({
   prompt = '',
   responseText = '',
   isImage = false,
+  isFinancialTool = false,
   hasArtifact = false,
   hasCitations = false,
   persona = 'general',
 }) {
+  if (isFinancialTool) {
+    return [
+      '/ccgen 5 json',
+      '/bin 411111',
+      '/iban GB82WEST12345698765432',
+    ];
+  }
+
   if (isImage) {
     return [
       'Create a cinematic wide-angle variation',
