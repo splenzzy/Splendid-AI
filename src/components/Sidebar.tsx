@@ -212,13 +212,12 @@ export function Sidebar({
   // Developer & Financial Tools quick runner state
   const [finAction, setFinAction] = useState<FinancialToolAction>('generate');
   const [finCount, setFinCount] = useState<number>(5);
-  const [finFormat, setFinFormat] = useState<'json' | 'csv' | 'xml'>('json');
   const [finInput, setFinInput] = useState<string>('');
 
   const { builtFinancialCommand, finValidationError } = useMemo(() => {
     if (finAction === 'generate') {
       return {
-        builtFinancialCommand: `/ccgen ${finCount} ${finFormat}`,
+        builtFinancialCommand: `/ccgen ${finCount}`,
         finValidationError: null as string | null,
       };
     }
@@ -267,7 +266,7 @@ export function Sidebar({
       };
     }
     return { builtFinancialCommand: `/iban ${cleanedIban}`, finValidationError: null };
-  }, [finAction, finCount, finFormat, finInput]);
+  }, [finAction, finCount, finInput]);
 
   useEffect(() => {
     setDraftMode(intelligenceMode);
@@ -1453,36 +1452,21 @@ export function Sidebar({
               </div>
 
               {finAction === 'generate' ? (
-                <div className="grid grid-cols-2 gap-1.5">
-                  <label className="space-y-1">
-                    <span className="text-[10px] text-slate-400">Count (1–10)</span>
-                    <select
-                      value={finCount}
-                      onChange={(e) => setFinCount(Number(e.target.value))}
-                      aria-label="Test card count"
-                      className="w-full px-2.5 py-1.5 text-xs rounded-xl bg-[#0D1017] border border-white/[0.12] text-slate-100 focus:outline-none focus:border-white/30"
-                    >
-                      {[1, 2, 3, 5, 8, 10].map((n) => (
-                        <option key={n} value={n}>
-                          {n} {n === 1 ? 'card' : 'cards'}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className="space-y-1">
-                    <span className="text-[10px] text-slate-400">Format</span>
-                    <select
-                      value={finFormat}
-                      onChange={(e) => setFinFormat(e.target.value as 'json' | 'csv' | 'xml')}
-                      aria-label="Output format"
-                      className="w-full px-2.5 py-1.5 text-xs rounded-xl bg-[#0D1017] border border-white/[0.12] text-slate-100 focus:outline-none focus:border-white/30"
-                    >
-                      <option value="json">JSON</option>
-                      <option value="csv">CSV</option>
-                      <option value="xml">XML</option>
-                    </select>
-                  </label>
-                </div>
+                <label className="block space-y-1">
+                  <span className="text-[10px] text-slate-400">Card Count (1–10)</span>
+                  <select
+                    value={finCount}
+                    onChange={(e) => setFinCount(Number(e.target.value))}
+                    aria-label="Test card count"
+                    className="w-full px-2.5 py-1.5 text-xs rounded-xl bg-[#0D1017] border border-white/[0.12] text-slate-100 focus:outline-none focus:border-white/30"
+                  >
+                    {[1, 2, 3, 5, 8, 10].map((n) => (
+                      <option key={n} value={n}>
+                        {n} {n === 1 ? 'card' : 'cards'}
+                      </option>
+                    ))}
+                  </select>
+                </label>
               ) : (
                 <div className="space-y-1.5">
                   <input
@@ -1541,7 +1525,7 @@ export function Sidebar({
                         ? '/bin 411111'
                         : finAction === 'validate-iban'
                         ? '/iban GB82WEST12345698765432'
-                        : '/ccgen 5 json');
+                        : '/ccgen 5');
                     onInsertTemplate(snippet);
                     onClose();
                   }}

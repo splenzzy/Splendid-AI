@@ -20,11 +20,11 @@ import {
 import type { ChatMessage, FinancialToolAction, FinancialToolResultPayload } from '../types';
 import {
   cardsToCsv,
+  extractCardsForDisplay,
   formatCardNumberGroups,
   formatFinancialToolSummary,
   formatIbanGroups,
   formatKeyLabel,
-  normalizeCardItem,
   parseFinancialToolError,
   readBoolField,
   readStringField,
@@ -217,9 +217,8 @@ export function FinancialToolCard({ result }: FinancialToolCardProps) {
 
   const cardsList = useMemo(() => {
     if (result.action !== 'generate') return [];
-    const raw = Array.isArray(data.cards) ? data.cards : [];
-    return raw.map(normalizeCardItem);
-  }, [result.action, data]);
+    return extractCardsForDisplay(result);
+  }, [result]);
 
   const validity = useMemo(() => {
     if (result.action === 'validate-card') {
@@ -493,10 +492,6 @@ export function FinancialToolCard({ result }: FinancialToolCardProps) {
   }, [result.action, result.query, data, validity]);
 
   const cardCountDisplay = cardsList.length || Number(result.query?.count) || 1;
-  const isXmlOrCsvRaw =
-    result.action === 'generate' &&
-    Boolean(result.rawText) &&
-    (result.format === 'csv' || result.format === 'xml');
 
   return (
     <div className="rounded-3xl liquid-glass p-4 sm:p-5 space-y-4 max-w-xl">
@@ -552,9 +547,9 @@ export function FinancialToolCard({ result }: FinancialToolCardProps) {
       </div>
 
       {/* Body: Raw Export Preview OR Structured Glass Key-Value Table(s) */}
-      {showRawExport || isXmlOrCsvRaw ? (
+      {showRawExport ? (
         <pre className="rounded-2xl bg-black/45 border border-white/[0.1] p-3.5 text-xs font-mono text-zinc-200 overflow-x-auto max-h-72 leading-relaxed">
-          {result.action === 'generate' && !isXmlOrCsvRaw
+          {result.action === 'generate' && cardsList.length > 0
             ? cardsToCsv(cardsList)
             : result.rawText || JSON.stringify(data, null, 2)}
         </pre>

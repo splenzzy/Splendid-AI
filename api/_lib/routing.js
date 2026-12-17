@@ -641,7 +641,7 @@ export function buildFollowUpSuggestions({
 }) {
   if (isFinancialTool) {
     return [
-      '/ccgen 5 json',
+      '/ccgen 5',
       '/bin 411111',
       '/iban GB82WEST12345698765432',
     ];

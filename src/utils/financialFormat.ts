@@ -128,6 +128,128 @@ export function normalizeCardItem(item: unknown): NormalizedGeneratedCard {
   };
 }
 
+function parseCsvLine(line: string): string[] {
+  const cells: string[] = [];
+  let current = '';
+  let inQuotes = false;
+
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '"') {
+      if (inQuotes && line[i + 1] === '"') {
+        current += '"';
+        i++;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if (ch === ',' && !inQuotes) {
+      cells.push(current.trim());
+      current = '';
+    } else {
+      current += ch;
+    }
+  }
+  cells.push(current.trim());
+  return cells;
+}
+
+export function parseCsvToCards(csvText: string): NormalizedGeneratedCard[] {
+  const lines = String(csvText || '')
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (lines.length < 2) return [];
+
+  const headers = parseCsvLine(lines[0]);
+  const cards: NormalizedGeneratedCard[] = [];
+
+  for (let i = 1; i < lines.length; i++) {
+    const cols = parseCsvLine(lines[i]);
+    if (cols.every((c) => !c)) continue;
+    const record: Record<string, string> = {};
+    headers.forEach((h, idx) => {
+      if (h) record[h] = cols[idx] ?? '';
+    });
+    cards.push(normalizeCardItem(record));
+  }
+  return cards;
+}
+
+export function parseXmlToCards(xmlText: string): NormalizedGeneratedCard[] {
+  const text = String(xmlText || '').trim();
+  if (!text || !text.includes('<')) return [];
+
+  const cardBlocks = text.match(/<card\b[^>]*>[\s\S]*?<\/card>/gi) || [];
+  const blocks = cardBlocks.length > 0 ? cardBlocks : [text];
+  const cards: NormalizedGeneratedCard[] = [];
+
+  for (const block of blocks) {
+    const record: Record<string, string> = {};
+    const tagRegex = /<([a-zA-Z0-9_]+)>([^<]*)<\/\1>/g;
+    let match: RegExpExecArray | null;
+    while ((match = tagRegex.exec(block)) !== null) {
+      const key = match[1];
+      const val = match[2].trim();
+      if (val && !['cards', 'card', 'root', 'response'].includes(key.toLowerCase())) {
+        record[key] = val;
+      }
+    }
+    if (Object.keys(record).length > 0) {
+      cards.push(normalizeCardItem(record));
+    }
+  }
+  return cards;
+}
+
+export function extractCardsForDisplay(
+  result: FinancialToolResultPayload
+): NormalizedGeneratedCard[] {
+  if (result.action !== 'generate') return [];
+  const data = (result.data || {}) as Record<string, unknown>;
+
+  if (Array.isArray(data.cards) && data.cards.length > 0) {
+    return data.cards.map(normalizeCardItem);
+  }
+  if (data.CardNumber || data.card_number || data.cardNumber || data.number) {
+    return [normalizeCardItem(data)];
+  }
+
+  const raw =
+    typeof result.rawText === 'string' && result.rawText.trim()
+      ? result.rawText.trim()
+      : typeof data.rawText === 'string' && data.rawText.trim()
+      ? data.rawText.trim()
+      : '';
+
+  if (!raw) return [];
+
+  if (raw.startsWith('{') || raw.startsWith('[')) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed.map(normalizeCardItem);
+      if (parsed && typeof parsed === 'object') {
+        const obj = parsed as Record<string, unknown>;
+        if (Array.isArray(obj.cards)) return obj.cards.map(normalizeCardItem);
+        if (obj.CardNumber || obj.card_number || obj.cardNumber || obj.number) {
+          return [normalizeCardItem(obj)];
+        }
+      }
+    } catch {
+      // Fall through to XML/CSV parsers
+    }
+  }
+
+  if (raw.startsWith('<')) {
+    const xmlCards = parseXmlToCards(raw);
+    if (xmlCards.length > 0) return xmlCards;
+  }
+
+  const csvCards = parseCsvToCards(raw);
+  if (csvCards.length > 0) return csvCards;
+
+  return [];
+}
+
 function escapeCsvCell(value: string): string {
   const safe = String(value ?? '');
   if (/[",\n\r]/.test(safe)) {
@@ -155,12 +277,9 @@ export function cardsToCsv(cards: NormalizedGeneratedCard[]): string {
 }
 
 export function formatFinancialToolSummary(result: FinancialToolResultPayload): string {
-  const { action, format, data, rawText } = result;
-  if (rawText && (format === 'csv' || format === 'xml')) {
-    return rawText;
-  }
+  const { action, data } = result;
   if (action === 'generate') {
-    const cards = Array.isArray(data.cards) ? data.cards.map(normalizeCardItem) : [];
+    const cards = extractCardsForDisplay(result);
     if (cards.length > 0) {
       return cards
         .map((c) => {
@@ -277,7 +396,7 @@ export function parseFinancialToolError(
   > = {
     400: {
       title: 'Bad Request — Invalid Parameters',
-      hint: 'Check format: /ccgen [1–10] [json|xml|csv], /validatecc <12–19 digits>, /bin <6 digits>, /iban <country+10–32 chars>.',
+      hint: 'Check format: /ccgen [1–10], /validatecc <12–19 digits>, /bin <6 digits>, /iban <country+10–32 chars>.',
       retryable: false,
     },
     401: {

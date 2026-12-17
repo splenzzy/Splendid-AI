@@ -162,6 +162,8 @@ export default async function handler(req, res) {
   for (const [k, v] of Object.entries(endpointParams)) {
     targetUrl.searchParams.set(k, v);
   }
+  // Always fetch structured JSON from upstream so the UI renders uniform Liquid Glass tables
+  targetUrl.searchParams.set('format', 'json');
 
   const startedAt = Date.now();
   try {
@@ -170,10 +172,7 @@ export default async function handler(req, res) {
         fetch(targetUrl.toString(), {
           method: 'GET',
           headers: {
-            Accept:
-              responseFormat === 'json'
-                ? 'application/json, text/plain, */*'
-                : 'text/plain, application/xml, text/csv, */*',
+            Accept: 'application/json, text/plain, */*',
             'User-Agent': 'SPLENDID-AI-Proxy/1.0',
           },
           signal,
@@ -206,57 +205,6 @@ export default async function handler(req, res) {
     }
 
     const trimmedBody = bodyText.trim();
-
-    // Even for XML/CSV requests, upstream APIs may return JSON error payloads (e.g. 429/401) with HTTP 200
-    if (responseFormat === 'xml' || responseFormat === 'csv') {
-      if (trimmedBody.startsWith('{')) {
-        try {
-          const maybeJson = JSON.parse(trimmedBody);
-          if (maybeJson && typeof maybeJson === 'object' && (maybeJson.error || maybeJson.message)) {
-            const errStr = String(maybeJson.error || maybeJson.message);
-            const isLimit = /limit|rate|quota|tomorrow|upgrade/i.test(errStr);
-            const usedToday = recordServerQueryCount(isLimit);
-            const classified = classifyUpstreamError({
-              httpStatus: 200,
-              message: errStr,
-              bodyText: trimmedBody,
-              secretToken: token,
-            });
-            classified.rateLimit = parseUpstreamHeadersRateLimit(upstream.headers, usedToday);
-            return res.status(classified.statusCode).json({ ...classified, latencyMs });
-          }
-        } catch {
-          // Not valid JSON; proceed as text
-        }
-      }
-
-      if (!trimmedBody) {
-        const emptyErr = buildStructuredFinancialError({
-          statusCode: 500,
-          message: 'Internal Server Error — Upstream service returned an empty response.',
-          secretToken: token,
-          rateLimit: parseUpstreamHeadersRateLimit(upstream.headers, getCurrentServerQueryCount()),
-        });
-        return res.status(500).json({ ...emptyErr, latencyMs });
-      }
-
-      const usedToday = recordServerQueryCount(false);
-      return res.status(200).json({
-        ok: true,
-        statusCode: 200,
-        action,
-        format: responseFormat,
-        query: queryEcho,
-        data: {
-          rawText: redactSensitiveText(trimmedBody, token),
-          format: responseFormat,
-          count: queryEcho.count,
-        },
-        rawText: redactSensitiveText(trimmedBody, token),
-        rateLimit: parseUpstreamHeadersRateLimit(upstream.headers, usedToday),
-        latencyMs,
-      });
-    }
 
     let parsedJson;
     try {
@@ -300,7 +248,7 @@ export default async function handler(req, res) {
       ok: true,
       statusCode: 200,
       action,
-      format: responseFormat,
+      format: responseFormat === 'xml' || responseFormat === 'csv' ? responseFormat : 'json',
       query: queryEcho,
       data: normalized,
       rawText: JSON.stringify(normalized, null, 2),

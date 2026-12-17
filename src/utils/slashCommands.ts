@@ -25,10 +25,10 @@ export const CHAT_SLASH_COMMANDS: ChatSlashCommandItem[] = [
   {
     id: 'ccgen',
     command: '/ccgen',
-    usage: '[count 1-10] [json|xml|csv]',
-    example: '/ccgen 5 json',
+    usage: '[count 1-10]',
+    example: '/ccgen 1',
     title: 'Test Credit Card Generator',
-    description: 'Generate 1–10 synthetic sandbox test cards in JSON, XML, or CSV.',
+    description: 'Generate 1–10 synthetic sandbox test cards with CSV export.',
     category: 'financial',
   },
   {
